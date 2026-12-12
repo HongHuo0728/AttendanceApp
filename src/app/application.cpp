@@ -1,3 +1,5 @@
+#include "storage/files.h"
+#include "animation/metrics.h"
 #include "version.h"
 #include "app/application.h"
 #include "animation/scheduler.h"
@@ -19,70 +21,7 @@
 #include "core/constants.h"
 
 namespace attendance {
-
-
-
-int RunApplication(
-    _In_ HINSTANCE instance,
-    _In_opt_ HINSTANCE,
-    _In_ PWSTR commandLine,
-    _In_ int showCmd){
-    if (commandLine && TrimWide(commandLine) == L"--verify-parser") {
-        return RunParserRegressionChecks() ? 0 : 2;
-    }
-    HRESULT comInitialization = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-    const bool uninitializeCom = SUCCEEDED(comInitialization);
-    LoadSettings();
-
-    INITCOMMONCONTROLSEX icc{};
-    icc.dwSize = sizeof(icc);
-    icc.dwICC = ICC_LISTVIEW_CLASSES;
-    InitCommonControlsEx(&icc);
-
-    const wchar_t* className = L"AttendanceAppWindow";
-    WNDCLASSW wc{};
-    wc.lpfnWndProc = WindowProc;
-    wc.hInstance = instance;
-    wc.lpszClassName = className;
-    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    wc.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(IDI_APP_ICON));
-    wc.hbrBackground = nullptr;
-    RegisterClassW(&wc);
-
-    // Buffer individual controls. Whole-window composition leaves native main
-    // controls blank on some Windows configurations (verified on the test host).
-    HWND hwnd = CreateWindowExW(
-        0,
-        className,
-        ATTENDANCE_TITLE,
-        WS_OVERLAPPEDWINDOW | WS_VSCROLL | WS_HSCROLL | WS_CLIPCHILDREN,
-        CW_USEDEFAULT, CW_USEDEFAULT, 1600, 900,
-        nullptr, nullptr, instance, nullptr
-    );
-
-    if (!hwnd) {
-        if (uninitializeCom) CoUninitialize();
-        return 1;
-    }
-    SendMessageW(hwnd, WM_SETICON, ICON_BIG, (LPARAM)LoadIconW(instance, MAKEINTRESOURCEW(IDI_APP_ICON)));
-    SendMessageW(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)LoadIconW(instance, MAKEINTRESOURCEW(IDI_APP_ICON)));
-    ApplyGlassTitleBar(hwnd);
-    ShowWindow(hwnd, showCmd);
-    RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_NOERASE | RDW_UPDATENOW);
-    // Accessibility annotations are applied once more after creation so the
-    // native providers can observe fully initialized child windows.
-    ApplyMainLanguage();
-
-    int argc = 0;
-    LPWSTR* argv = CommandLineToArgvW(commandLine, &argc);
-    bool loadedFromArg = false;
-    if (argv && argc > 0 && LowerText(std::filesystem::path(argv[0]).extension().wstring()) == L".attd") {
-        loadedFromArg = LoadAttendanceFile(argv[0], false, AttendanceLoadIntent::CommandLine);
-    }
-    if (argv) LocalFree(argv);
-    if (!loadedFromArg) PromptRestoreAutosave();
-    PostMessageW(hwnd, WM_APP_PREWARM_SETTINGS, 0, 0);
-
+static int RunMessageLoop(){
     MSG msg{};
     int exitCode = 0;
     while (true) {
@@ -132,6 +71,72 @@ int RunApplication(
         DispatchMessageW(&msg);
         DispatchReportCompletions();
     }
+    return exitCode;
+}
+
+
+
+int RunApplication(
+    _In_ HINSTANCE instance,
+    _In_opt_ HINSTANCE,
+    _In_ PWSTR commandLine,
+    _In_ int showCmd){
+    if (commandLine && TrimWide(commandLine) == L"--verify-parser") {
+        return RunParserRegressionChecks() ? 0 : 2;
+    }
+    HRESULT comInitialization = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    const bool uninitializeCom = SUCCEEDED(comInitialization);
+    LoadSettings();
+
+    INITCOMMONCONTROLSEX icc{};
+    icc.dwSize = sizeof(icc);
+    icc.dwICC = ICC_LISTVIEW_CLASSES;
+    InitCommonControlsEx(&icc);
+
+    const wchar_t* className = L"AttendanceAppWindow";
+    WNDCLASSW wc{};
+    wc.lpfnWndProc = WindowProc;
+    wc.hInstance = instance;
+    wc.lpszClassName = className;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(IDI_APP_ICON));
+    wc.hbrBackground = nullptr;
+    RegisterClassW(&wc);
+
+    // Buffer individual controls. Whole-window composition leaves native main
+    // controls blank on some Windows configurations (verified on the test host).
+    HWND hwnd = CreateWindowExW(
+        0,
+        className,
+        ATTENDANCE_TITLE,
+        WS_OVERLAPPEDWINDOW | WS_VSCROLL | WS_HSCROLL | WS_CLIPCHILDREN,
+        CW_USEDEFAULT, CW_USEDEFAULT, 1600, 900,
+        nullptr, nullptr, instance, nullptr
+    );
+
+    if (!hwnd) {
+        if (uninitializeCom) CoUninitialize();
+        return 1;
+    }
+    SendMessageW(hwnd, WM_SETICON, ICON_BIG, (LPARAM)LoadIconW(instance, MAKEINTRESOURCEW(IDI_APP_ICON)));
+    SendMessageW(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)LoadIconW(instance, MAKEINTRESOURCEW(IDI_APP_ICON)));
+    ShowWindow(hwnd, showCmd);
+    RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_NOERASE | RDW_UPDATENOW);
+    // Accessibility annotations are applied once more after creation so the
+    // native providers can observe fully initialized child windows.
+    ApplyMainLanguage();
+
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(commandLine, &argc);
+    bool loadedFromArg = false;
+    if (argv && argc > 0 && LowerText(std::filesystem::path(argv[0]).extension().wstring()) == L".attd") {
+        loadedFromArg = LoadAttendanceFile(argv[0], false, AttendanceLoadIntent::CommandLine);
+    }
+    if (argv) LocalFree(argv);
+    if (!loadedFromArg) PromptRestoreAutosave();
+    PostMessageW(hwnd, WM_APP_PREWARM_SETTINGS, 0, 0);
+
+    int exitCode=RunMessageLoop();
     if (IsWindow(hwnd)) {
         if (exitCode != 0) AutoSaveNow();
         DestroyWindow(hwnd);
@@ -140,6 +145,10 @@ int RunApplication(
     // Join workers and release drawing resources after that entire lifecycle ends.
     StopFontEnumerationThread();
     StopAnimationThread();
+    if(DiagnosticsEnabled()){
+        auto path=AppDataFilePath(L"performance-2.1.3.txt");
+        if(!path.empty()) WriteBinaryFileAtomically(path,PerformanceReport(Settings().scrollAnimationFps.load()));
+    }
     Ui().hwnd = nullptr;
     for (HFONT font : {Ui().font, Ui().titleFont, Ui().smallFont})
         if (font) DeleteObject(font);

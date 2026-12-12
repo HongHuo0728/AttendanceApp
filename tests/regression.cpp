@@ -372,10 +372,21 @@ void Test210(const std::filesystem::path &dir) {
       CurrentScopeRows() == std::vector<int>({0, 2}),
       "lesson selection independent of advanced syntax and same day sessions");
   auto original = SerializeWorkbook();
+  Check(!ChangeRecords({0, -1}, L"Late", L"", NoteMode::Replace) &&
+            !ChangeRecords({1, 3}, L"Late", L"", NoteMode::Replace) &&
+            SerializeWorkbook()==original && Document().undoStack.empty(),
+        "invalid projected edit leaves contents and history intact");
+  auto extra=MakeSheet(L"second course");
+  extra.notes=std::wstring(1,L'\0');
+  Document().sheets.push_back(extra);
+  Check(!ChangeRecords({2,0},L"Late",L"",NoteMode::Replace) &&
+            Document().undoStack.empty() && Document().Records()[0].status==L"Pending",
+        "projected edit validates untouched sheets");
+  Document().sheets.pop_back();
   Check(!ChangeRecords({0, 2}, L"Leave", L"", NoteMode::Replace) &&
             SerializeWorkbook() == original,
         "batch validation transactional");
-  Check(ChangeRecords({0, 2}, L"Leave", L"approved", NoteMode::Replace) &&
+  Check(ChangeRecords({2, 0, 2}, L"Leave", L"approved", NoteMode::Replace) &&
             Document().undoStack.size() == 1 &&
             Document().Records()[1].status == L"Absent",
         "filtered batch leaves hidden rows intact");

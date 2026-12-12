@@ -58,10 +58,7 @@ void CreateTodayLessonFromRoster(){
         auto next = Document().sheets;
         auto& records = next[Document().activeSheet].records;
         records.insert(records.end(), additions.begin(), additions.end());
-        if (!ValidateWorkbookInput(next)) return;
-        PushUndo();
-        Document().sheets = std::move(next);
-        MarkDirty();
+        if (!CommitWorkbookInput(std::move(next))) return;
         RefreshList();
     }
     SetText(Ui().dateEdit, lesson);

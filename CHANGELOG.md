@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.1.3 LTS - 2026-12-12
+
+- Use opaque windows on Windows 10 and 11. Keep the existing dark and light palettes.
+- Skip redundant sizing work, defer live layout and reuse bounded drawing buffers.
+- Limit queued animation updates, skip late deadlines and restore the requested rate after overload.
+- Separate settings, menu, roll call, chart, storage and report responsibilities.
+- Validate row edits against the complete workbook before taking one undo snapshot.
+- Add opt-in performance counters and repeatable native interaction tests.
+
+See [local release notes](docs/RELEASE_NOTES_2.1.3.md) and [verification](docs/V2.1.3_AUDIT.md).
+
 ## 2.1.2 LTS - 2026-11-12
 
 - Bound shared menus to their anchor monitor after sizing, reserve scrollbar/checkmark space when wrapping, restore command focus, and repair repeated-letter and space-containing prefix selection.

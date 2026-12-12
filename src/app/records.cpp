@@ -51,10 +51,7 @@ void AddOrUpdateRecord(const std::wstring& status){
     auto& records = next[Document().activeSheet].records;
     if (selected >= 0 && selected < (int)records.size()) records[selected] = record;
     else records.push_back(record);
-    if (!ValidateWorkbookInput(next)) return;
-    PushUndo();
-    Document().sheets = std::move(next);
-    MarkDirty();
+    if (!CommitWorkbookInput(std::move(next))) return;
     RefreshList();
 }
 
@@ -104,10 +101,7 @@ void UpdateSelectedRecord(){
     record.dateTime = dateTime;
     record.name = name;
     record.other = other;
-    if (!ValidateWorkbookInput(next)) return;
-    PushUndo();
-    Document().sheets = std::move(next);
-    MarkDirty();
+    if (!CommitWorkbookInput(std::move(next))) return;
     RefreshList();
     int visibleIndex = RecordToVisibleIndex(selected);
     if (visibleIndex >= 0) {

@@ -23,25 +23,37 @@ public:
     }
 };
 
-bool WorkbookFieldIsValid(const std::wstring& value, size_t maximumBytes){
+static bool MeasureField(const std::wstring& value, size_t maximumBytes, size_t& encoded){
+    encoded=0;
     if (value.find(L'\0') != std::wstring::npos) return false;
     if (value.empty()) return true;
     if (value.size() > maximumBytes || value.size() > INT_MAX) return false;
     const int bytes = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS,
         value.data(), static_cast<int>(value.size()), nullptr, 0, nullptr, nullptr);
-    return bytes > 0 && static_cast<size_t>(bytes) <= maximumBytes;
+    encoded=static_cast<size_t>(bytes);
+    return bytes > 0 && encoded <= maximumBytes;
+}
+
+bool WorkbookFieldIsValid(const std::wstring& value,size_t maximumBytes){
+    size_t bytes{};
+    return MeasureField(value,maximumBytes,bytes);
 }
 
 WorkbookValidationIssue ValidateWorkbookModel(const std::vector<AttendanceSheet>& sheets){
+    return ValidateRecordChanges(sheets,nullptr,{});
+}
+
+WorkbookValidationIssue ValidateRecordChanges(const std::vector<AttendanceSheet>& sheets,
+    const AttendanceSheet* target,const std::vector<RecordChange>& changes){
+    size_t change=0;
     if (sheets.size() > MAX_SHEET_COUNT) return WorkbookValidationIssue::TooManySheets;
     size_t totalStudents = 0;
     size_t totalRecords = 0;
     size_t serializedBytes = 40;
     auto validField = [&](const std::wstring& value, size_t limit) {
-        if (!WorkbookFieldIsValid(value, limit)) return false;
-        const int bytes = value.empty() ? 0 : WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS,
-            value.data(), static_cast<int>(value.size()), nullptr, 0, nullptr, nullptr);
-        size_t escapedBytes = static_cast<size_t>(bytes) + 1;
+        size_t bytes{};
+        if (!MeasureField(value,limit,bytes)) return false;
+        size_t escapedBytes = bytes + 1;
         for (wchar_t ch : value) if (ch == L'\\' || ch == L'\t' || ch == L'\r' || ch == L'\n') ++escapedBytes;
         if (escapedBytes > MAX_ATTD_DECODED_BYTES - serializedBytes) return false;
         serializedBytes += escapedBytes;
@@ -71,7 +83,9 @@ WorkbookValidationIssue ValidateWorkbookModel(const std::vector<AttendanceSheet>
                 return WorkbookValidationIssue::FieldTooLarge;
             }
         }
-        for (const auto& record : sheet.records) {
+        for(size_t row=0;row<sheet.records.size();++row){
+            const auto& record = &sheet==target && change<changes.size() && changes[change].row==row
+                ? changes[change++].value : sheet.records[row];
             if (!validField(record.dateTime, MAX_RECORD_FIELD_BYTES)
                 || !validField(record.name, MAX_RECORD_FIELD_BYTES)
                 || !validField(record.status, MAX_RECORD_FIELD_BYTES)
@@ -290,104 +304,6 @@ bool DeserializeWorkbookData(const std::string& plainText, std::vector<Attendanc
     if (loadedActiveSheet < 0 || loadedActiveSheet >= static_cast<int>(sheets.size())) return false;
     output = std::move(sheets);
     active = loadedActiveSheet;
-    return true;
-}
-
-uint32_t Rotl(uint32_t value, int bits){
-    return (value << bits) | (value >> (32 - bits));
-}
-
-std::string XorCrypt(std::string data){
-    uint32_t state = 0xA77D2026u;
-    const std::string key = "AttendanceProject.attd.CustomKey";
-    std::string& out = data;
-    for (size_t i = 0; i < out.size(); ++i) {
-        state ^= (uint8_t)key[i % key.size()] + (uint32_t)i * 2654435761u;
-        state = Rotl(state, 7) * 1664525u + 1013904223u;
-        out[i] = (char)((uint8_t)out[i] ^ (uint8_t)(state >> 16));
-    }
-    return data;
-}
-
-std::string Base64Encode(const std::string& input){
-    static const char* table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    std::string output;
-    if (input.size() > (SIZE_MAX - 2) / 3) return {};
-    output.reserve(((input.size() + 2) / 3) * 4);
-    for (size_t i = 0; i < input.size(); i += 3) {
-        uint32_t block = static_cast<uint8_t>(input[i]) << 16;
-        const size_t remaining = input.size() - i;
-        if (remaining > 1) block |= static_cast<uint8_t>(input[i + 1]) << 8;
-        if (remaining > 2) block |= static_cast<uint8_t>(input[i + 2]);
-        output.push_back(table[(block >> 18) & 0x3F]);
-        output.push_back(table[(block >> 12) & 0x3F]);
-        output.push_back(remaining > 1 ? table[(block >> 6) & 0x3F] : '=');
-        output.push_back(remaining > 2 ? table[block & 0x3F] : '=');
-    }
-    return output;
-}
-
-bool Base64Decode(std::string_view input, std::string& output){
-    static const auto map = [] {
-        std::array<int, 256> result{};
-        result.fill(-1);
-        const char* table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        for (int i = 0; i < 64; ++i) result[static_cast<uint8_t>(table[i])] = i;
-        return result;
-    }();
-
-    output.clear();
-    if (input.empty()) return true;
-    if (input.size() > MAX_ATTD_FILE_BYTES) return false;
-    output.reserve(std::min(MAX_ATTD_DECODED_BYTES, input.size() * 3 / 4));
-    uint32_t val = 0;
-    int valb = -8;
-    size_t symbolCount = 0;
-    size_t dataSymbolCount = 0;
-    size_t paddingCount = 0;
-    bool paddingStarted = false;
-    for (uint8_t ch : input) {
-        if (ch == '\r' || ch == '\n' || ch == ' ' || ch == '\t') continue;
-        ++symbolCount;
-        if (ch == '=') {
-            paddingStarted = true;
-            if (++paddingCount > 2) return false;
-            continue;
-        }
-        if (paddingStarted) return false;
-        if (map[ch] == -1) {
-            return false;
-        }
-        ++dataSymbolCount;
-        val = (val << 6) | static_cast<uint32_t>(map[ch]);
-        valb += 6;
-        if (valb >= 0) {
-            if (output.size() >= MAX_ATTD_DECODED_BYTES) return false;
-            output.push_back((char)((val >> valb) & 0xFF));
-            valb -= 8;
-        }
-    }
-    if (symbolCount == 0 || symbolCount % 4 != 0 || dataSymbolCount % 4 == 1) return false;
-    if ((paddingCount == 0 && dataSymbolCount % 4 != 0)
-        || (paddingCount == 1 && dataSymbolCount % 4 != 3)
-        || (paddingCount == 2 && dataSymbolCount % 4 != 2)) {
-        output.clear();
-        return false;
-    }
-    return true;
-}
-
-std::string EncodeAttd(std::string plainText){
-    return "ATTD1:" + Base64Encode(XorCrypt(std::move(plainText)));
-}
-
-bool DecodeAttd(const std::string& fileText, std::string& plainText){
-    const std::string prefix = "ATTD1:";
-    if (fileText.rfind(prefix, 0) != 0) return false;
-    std::string encrypted;
-    if (!Base64Decode(std::string_view(fileText).substr(prefix.size()), encrypted)) return false;
-    if (encrypted.size() > MAX_ATTD_DECODED_BYTES) return false;
-    plainText = XorCrypt(std::move(encrypted));
     return true;
 }
 

@@ -276,10 +276,7 @@ int ThemedMessageBox(HWND owner, const std::wstring &message,
     return state.result;
   }
 
-  BOOL dark = IsRenderedPaletteDark() ? TRUE : FALSE;
-  DwmSetWindowAttribute(dialog, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark,
-                        sizeof(dark));
-  ApplyGlassTitleBar(dialog);
+  ApplyWindowAppearance(dialog);
   CenterOwnedWindow(dialog, parent);
   ShowWindow(dialog, SW_SHOW);
   UpdateWindow(dialog);
@@ -509,7 +506,7 @@ bool PromptText(const std::wstring &title, const std::wstring &prompt,
     EnableWindow(Ui().hwnd, TRUE);
     return false;
   }
-  ApplyGlassTitleBar(dialog);
+  ApplyWindowAppearance(dialog);
   ApplyThemedControls(dialog);
   CenterOwnedWindow(dialog, Ui().hwnd);
   ShowWindow(dialog, SW_SHOW);

@@ -68,6 +68,7 @@ _Ret_notnull_ HWND SurfaceFixture(const wchar_t *name, WNDPROC proc, HWND owner,
     throw std::runtime_error("native surface fixture creation failed");
   return window;
 }
+#include "maintenance_213.h"
 void TestUiSurfaces() {
   auto savedUi = Ui();
   auto savedDocument = Document();
@@ -90,6 +91,38 @@ void TestUiSurfaces() {
   Ui().hwnd = root;
   SetText(Ui().dateEdit, L"2026-11-02 UI lesson");
   RefreshList();
+  // Comparable native operations on the same off-screen main-window fixture.
+  auto benchStart = PerformanceNowUs();
+  for (int i=0;i<120;++i)
+    SendMessageW(root, WM_SIZE, SIZE_RESTORED, MAKELPARAM(1584,861));
+  auto repeated = PerformanceNowUs() - benchStart;
+  benchStart = PerformanceNowUs();
+  for(int i=0;i<120;++i)
+    SetWindowPos(root,nullptr,0,0,1290+i,820+i%20,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
+  auto resizing = PerformanceNowUs() - benchStart;
+  SetWindowPos(root,nullptr,0,0,1600,900,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
+  HDC desktop = GetDC(root), canvas = CreateCompatibleDC(desktop);
+  HBITMAP image = CreateCompatibleBitmap(desktop,180,60);
+  HGDIOBJ benchBitmap = SelectObject(canvas,image);
+  benchStart=PerformanceNowUs();
+  for(int i=0;i<500;++i)
+    PaintRoundedControl(canvas,{0,0,180,60},Ui().COLOR_PANEL,Ui().COLOR_BORDER,10);
+  GdiFlush();
+  auto rounded = PerformanceNowUs()-benchStart;
+  SelectObject(canvas,benchBitmap);
+  DeleteObject(image);
+  DeleteDC(canvas);
+  ReleaseDC(root,desktop);
+  auto original = Document();
+  for(int i=0;i<994;++i)
+    Document().Records().push_back({L"2026-11-02",std::to_wstring(i),L"Present",L""});
+  benchStart=PerformanceNowUs();
+  for(int i=0;i<16;++i)
+    Check(ChangeRecords({i},L"Late",L"Sample",NoteMode::Replace),"edit benchmark");
+  auto edits = PerformanceNowUs()-benchStart;
+  Document()=std::move(original);
+  std::cout<<"native benchmark us: duplicate120="<<repeated<<" resize120="<<resizing
+           <<" rounded500="<<rounded<<" edit16="<<edits<<"\n";
   HWND tab = GetNextDlgTabItem(root, nullptr, FALSE);
   for (int id :
        {IDC_COURSE_COMBO, IDC_COURSE_OPTIONS, IDC_FILTER,      IDC_CLEAR_FILTER,
@@ -444,8 +477,11 @@ void TestUiSurfaces() {
   Settings().animationLevel = AnimationLevel::Advanced;
   TestSharedComboPopup(Ui().courseCombo, false);
   TestPopupMaintenance(Ui().courseCombo);
+  TestMaintenance213(root);
   StopOperationFeedback();
   StopAnimationThread();
+  ReleaseMainLayout(root);
+  RemoveAnimationState(root);
   KillTimer(root, 1);
   KillTimer(root, 2);
   SetWindowLongPtrW(root, GWLP_WNDPROC, (LONG_PTR)DefWindowProcW);

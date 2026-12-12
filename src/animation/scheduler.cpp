@@ -1,4 +1,5 @@
 #include "animation/scheduler.h"
+#include "animation/metrics.h"
 #include "animation/state.h"
 #include "core/constants.h"
 #include "settings/state.h"
@@ -9,93 +10,11 @@ double EaseInOut(double value);
 void EnsureAnimationThread();
 uint32_t EffectiveAnimationDuration(AnimChannel channel, uint32_t durationMs);
 
-uint64_t AnimationNowMs() {
-  using namespace std::chrono;
-  return (uint64_t)duration_cast<milliseconds>(
-             steady_clock::now().time_since_epoch())
-      .count();
-}
-
-uint64_t PerformanceNowUs() {
-  static LARGE_INTEGER frequency = [] {
-    LARGE_INTEGER value{};
-    QueryPerformanceFrequency(&value);
-    return value;
-  }();
-  LARGE_INTEGER counter{};
-  QueryPerformanceCounter(&counter);
-  if (frequency.QuadPart <= 0)
-    return 0;
-  const uint64_t wholeSeconds =
-      static_cast<uint64_t>(counter.QuadPart / frequency.QuadPart);
-  const uint64_t remainder =
-      static_cast<uint64_t>(counter.QuadPart % frequency.QuadPart);
-  return wholeSeconds * 1000000ull +
-         remainder * 1000000ull / static_cast<uint64_t>(frequency.QuadPart);
-}
-
-void RecordMaximum(std::atomic_uint64_t &maximum, uint64_t value) {
-  uint64_t current = maximum.load(std::memory_order_relaxed);
-  while (current < value && !maximum.compare_exchange_weak(
-                                current, value, std::memory_order_relaxed)) {
-  }
-}
-
-double EaseInOut(double value) {
-  value = std::clamp(value, 0.0, 1.0);
-  return value < 0.5 ? 4.0 * value * value * value
-                     : 1.0 - std::pow(-2.0 * value + 2.0, 3.0) / 2.0;
-}
-
-double EaseOut(double value) {
-  value = std::clamp(value, 0.0, 1.0);
-  return 1.0 - std::pow(1.0 - value, 3.0);
-}
-
-double CubicBezierEase(double value, double x1, double y1, double x2,
-                       double y2) {
-  value = std::clamp(value, 0.0, 1.0);
-  if (value <= 0 || value >= 1)
-    return value;
-  auto sample = [](double t, double p1, double p2) {
-    double inverse = 1.0 - t;
-    return 3.0 * inverse * inverse * t * p1 + 3.0 * inverse * t * t * p2 +
-           t * t * t;
-  };
-  double low = 0.0;
-  double high = 1.0;
-  double t = value;
-  for (int i = 0; i < 12; ++i) {
-    t = (low + high) * 0.5;
-    if (sample(t, x1, x2) < value)
-      low = t;
-    else
-      high = t;
-  }
-  return sample(t, y1, y2);
-}
-
-double ElasticOut(double value) {
-  value = std::clamp(value, 0.0, 1.0);
-  if (value <= 0.0 || value >= 1.0)
-    return value;
-  constexpr double c4 = (2.0 * 3.14159265358979323846) / 3.0;
-  return std::pow(2.0, -10.0 * value) * std::sin((value * 10.0 - 0.75) * c4) +
-         1.0;
-}
-
-COLORREF BlendColor(COLORREF from, COLORREF to, double amount) {
-  amount = std::clamp(amount, 0.0, 1.0);
-  auto mix = [&](int a, int b) {
-    return (int)std::lround(a + (b - a) * amount);
-  };
-  return RGB(mix(GetRValue(from), GetRValue(to)),
-             mix(GetGValue(from), GetGValue(to)),
-             mix(GetBValue(from), GetBValue(to)));
-}
-
 void SignalAnimationScheduler() {
-  Animations().animationWakeGeneration.fetch_add(1);
+  if (!Animations().animationWakeEvent) {
+    std::lock_guard<std::mutex> guard(Animations().animationWakeMutex);
+    Animations().animationWakeGeneration.fetch_add(1);
+  }
   if (Animations().animationWakeEvent)
     SetEvent(Animations().animationWakeEvent);
   Animations().animationWakeCondition.notify_all();
@@ -104,6 +23,8 @@ void SignalAnimationScheduler() {
 void EnsureAnimationThread() {
   if (Animations().animationThread.joinable())
     return;
+  // Backpressure belongs to the current burst, never to a future worker.
+  Counters().cap = 360;
   Animations().animationShutdown = false;
   Animations().animationWakeEvent =
       CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -117,13 +38,14 @@ void EnsureAnimationThread() {
     using Clock = std::chrono::steady_clock;
     Clock::time_point nextDeadline{};
     Clock::time_point nextStandardDeadline{};
+    Clock::time_point idleSince{};
     int scheduledFps = 0;
-    std::vector<HWND> tickWindows;
+    int overloaded = 0, healthy = 0;
+    auto &metrics = Counters();
     std::vector<std::pair<HWND, UINT_PTR>> doneWindows;
-    tickWindows.reserve(32);
     doneWindows.reserve(8);
+    uint64_t generation = 0;
     auto waitForFallbackWake = [&](Clock::time_point deadline) {
-      uint64_t generation = Animations().animationWakeGeneration.load();
       std::unique_lock<std::mutex> lock(Animations().animationWakeMutex);
       if (deadline == Clock::time_point::max()) {
         Animations().animationWakeCondition.wait(lock, [&] {
@@ -141,6 +63,7 @@ void EnsureAnimationThread() {
     };
 
     while (!Animations().animationShutdown.load()) {
+      generation = Animations().animationWakeGeneration.load();
       bool hasActiveAnimation = false;
       bool hasSmoothScroll = false;
       {
@@ -158,6 +81,8 @@ void EnsureAnimationThread() {
       }
 
       if (!hasActiveAnimation) {
+        if (idleSince == Clock::time_point{})
+          idleSince = Clock::now();
         scheduledFps = 0;
         nextDeadline = {};
         nextStandardDeadline = {};
@@ -166,13 +91,23 @@ void EnsureAnimationThread() {
         } else {
           waitForFallbackWake(Clock::time_point::max());
         }
+        if (DiagnosticsEnabled())
+          ++metrics.wakes;
         continue;
       }
 
+      if (idleSince != Clock::time_point{}) {
+        if (Clock::now() - idleSince >= std::chrono::milliseconds(250)) {
+          metrics.cap = 360;
+          healthy = overloaded = 0;
+        }
+        idleSince = {};
+      }
       int targetFps =
           hasSmoothScroll
               ? std::clamp(Settings().scrollAnimationFps.load(), 60, 360)
               : 60;
+      targetFps = std::min(targetFps, metrics.cap.load());
       auto frameDuration = std::chrono::duration_cast<Clock::duration>(
           std::chrono::duration<double>(1.0 / targetFps));
       auto nowClock = Clock::now();
@@ -198,7 +133,7 @@ void EnsureAnimationThread() {
             wakeRequested = WaitForMultipleObjects(2, handles, FALSE,
                                                    INFINITE) == WAIT_OBJECT_0;
           } else {
-            WaitForSingleObject(timer, INFINITE);
+            wakeRequested = waitForFallbackWake(nextDeadline);
           }
         } else {
           wakeRequested = waitForFallbackWake(nextDeadline);
@@ -214,7 +149,7 @@ void EnsureAnimationThread() {
           continue;
       }
 
-      tickWindows.clear();
+      bool blocked = false;
       doneWindows.clear();
       uint64_t now = AnimationNowMs();
       auto frameClock = Clock::now();
@@ -225,13 +160,15 @@ void EnsureAnimationThread() {
           !hasSmoothScroll ||
           nextStandardDeadline.time_since_epoch().count() == 0 ||
           frameClock >= nextStandardDeadline;
-      if (updateStandardChannels) {
+      if (!hasSmoothScroll)
+        nextStandardDeadline = frameClock + standardFrameDuration;
+      else if (updateStandardChannels) {
         if (nextStandardDeadline.time_since_epoch().count() == 0) {
           nextStandardDeadline = frameClock + standardFrameDuration;
         } else {
-          do {
-            nextStandardDeadline += standardFrameDuration;
-          } while (nextStandardDeadline <= frameClock);
+          nextStandardDeadline +=
+              standardFrameDuration *
+              (1 + (frameClock - nextStandardDeadline) / standardFrameDuration);
         }
       }
       {
@@ -272,29 +209,50 @@ void EnsureAnimationThread() {
               changed = true;
             }
           }
-          if (changed && Animations()
-                             .pendingAnimationTicks.insert(hwndEntry.first)
-                             .second) {
-            tickWindows.push_back(hwndEntry.first);
+          if (!changed)
+            continue;
+          // Posting is asynchronous. Keep registration and post in the same
+          // critical section as removal, never call a window procedure here.
+          auto &pending = Animations().pendingAnimationTicks;
+          HWND window = hwndEntry.first;
+          if (!pending.insert(window).second) {
+            blocked = true;
+            if (DiagnosticsEnabled())
+              ++metrics.merged;
+          } else if (!PostMessageW(window, WM_APP_ANIMATION_TICK, 0, 0)) {
+            pending.erase(window);
+            if (DiagnosticsEnabled())
+              ++metrics.failed;
+          } else if (DiagnosticsEnabled()) {
+            ++metrics.posted;
+            RecordMaximum(metrics.peak, pending.size());
           }
         }
+        for (const auto &completion : doneWindows)
+          if (!PostMessageW(completion.first, WM_APP_ANIMATION_DONE, 0,
+                            (LPARAM)completion.second) &&
+              DiagnosticsEnabled())
+            ++metrics.failed;
       }
-
-      for (HWND hwnd : tickWindows) {
-        if (!PostMessageW(hwnd, WM_APP_ANIMATION_TICK, 0, 0)) {
-          std::lock_guard<std::mutex> lock(Animations().animMutex);
-          Animations().pendingAnimationTicks.erase(hwnd);
+      if (blocked) {
+        healthy = 0;
+        if (++overloaded >= 3) {
+          metrics.cap = std::max(15, targetFps / 2);
+          overloaded = 0;
+        }
+      } else {
+        overloaded = 0;
+        if (++healthy >= 12) {
+          metrics.cap = std::min(360, metrics.cap.load() + 15);
+          healthy = 0;
         }
       }
-      for (const auto &completion : doneWindows) {
-        PostMessageW(completion.first, WM_APP_ANIMATION_DONE, 0,
-                     (LPARAM)completion.second);
-      }
-
       nowClock = Clock::now();
-      do {
-        nextDeadline += frameDuration;
-      } while (nextDeadline <= nowClock);
+      auto missed =
+          std::max<int64_t>(0, (nowClock - nextDeadline) / frameDuration);
+      if (DiagnosticsEnabled())
+        metrics.missed.fetch_add(missed);
+      nextDeadline += frameDuration * (1 + missed);
     }
 
     if (timer)
@@ -332,13 +290,15 @@ void StartAnimation(HWND hwnd, AnimChannel channel, double target,
   if (!hwnd)
     return;
   durationMs = EffectiveAnimationDuration(channel, durationMs);
-  EnsureAnimationThread();
+  if (durationMs)
+    EnsureAnimationThread();
   bool schedulerChanged = false;
   {
     std::lock_guard<std::mutex> lock(Animations().animMutex);
     AnimValue &anim = Animations().animations[hwnd][(int)channel];
     target = std::clamp(target, 0.0, 1.0);
-    if (std::abs(anim.target - target) <= 0.001 &&
+    if (!closeOnDone && !anim.closeOnDone &&
+        std::abs(anim.target - target) <= 0.001 &&
         (anim.active || std::abs(anim.current - target) <= 0.001)) {
       return;
     }
@@ -355,8 +315,11 @@ void StartAnimation(HWND hwnd, AnimChannel channel, double target,
   }
   if (schedulerChanged)
     SignalAnimationScheduler();
-  else if (durationMs == 0)
+  else {
+    if (closeOnDone)
+      PostMessageW(hwnd, WM_APP_ANIMATION_DONE, 0, (LPARAM)completionToken);
     InvalidateRect(hwnd, nullptr, FALSE);
+  }
 }
 
 void RestartAnimation(HWND hwnd, AnimChannel channel, double target,
@@ -364,7 +327,8 @@ void RestartAnimation(HWND hwnd, AnimChannel channel, double target,
   if (!hwnd)
     return;
   durationMs = EffectiveAnimationDuration(channel, durationMs);
-  EnsureAnimationThread();
+  if (durationMs)
+    EnsureAnimationThread();
   {
     std::lock_guard<std::mutex> lock(Animations().animMutex);
     AnimValue &anim = Animations().animations[hwnd][(int)channel];
@@ -378,6 +342,8 @@ void RestartAnimation(HWND hwnd, AnimChannel channel, double target,
   }
   if (durationMs > 0)
     SignalAnimationScheduler();
+  else
+    InvalidateRect(hwnd, nullptr, FALSE);
 }
 
 double GetAnimationValue(HWND hwnd, AnimChannel channel, double fallback) {
@@ -415,6 +381,8 @@ void RemoveAnimationState(HWND hwnd) {
 }
 
 void AcknowledgeAnimationTick(HWND hwnd) {
+  if (DiagnosticsEnabled())
+    ++Counters().ticks;
   if (!hwnd)
     return;
   std::lock_guard<std::mutex> lock(Animations().animMutex);
@@ -442,8 +410,13 @@ void SettleAllAnimations() {
     pair.second.active = false;
     pair.second.particles.clear();
   }
-  for (auto window : tick)
-    PostMessageW(window, WM_APP_ANIMATION_TICK, 0, 0);
+  for (auto window : tick) {
+    if (!PostMessageW(window, WM_APP_ANIMATION_TICK, 0, 0)) {
+      std::lock_guard<std::mutex> lock(Animations().animMutex);
+      Animations().pendingAnimationTicks.erase(window);
+    } else if (DiagnosticsEnabled())
+      ++Counters().posted;
+  }
   for (auto completion : done)
     PostMessageW(completion.first, WM_APP_ANIMATION_DONE, 0,
                  (LPARAM)completion.second);

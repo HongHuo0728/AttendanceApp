@@ -1,4 +1,4 @@
-# AttendanceApp 2.1.2 LTS usage
+# AttendanceApp 2.1.3 LTS usage
 
 ## Getting started
 
@@ -89,3 +89,28 @@ Default shortcuts: Ctrl+S Save, Ctrl+O Import, Ctrl+Z Undo, Ctrl+Y Redo, Ctrl+K 
 To register .attd double-click opening for the current Windows user, run register_attd_filetype.bat after placing the program in its intended location. It discovers an adjacent release executable or the project build output and uses the embedded file icon. Registration changes that user's file association; moving the executable later requires registering again.
 
 Each recipient uses their own AppData and workbook files. Concurrent shared editing and synchronization are outside this release.
+
+## Windows 10 and 11
+
+Both systems use opaque client areas. Choose Pure black or Pure white in Settings.
+Windows may use its own title bar color. The animation level and scroll rate
+remain independent preferences. When the UI falls behind, the scheduler may
+temporarily run below the requested rate.
+
+Local performance counters are disabled by default. To enable them for one
+test run, open PowerShell in the extracted folder and run the following lines.
+
+```powershell
+$prior = $env:ATTENDANCEAPP_DIAGNOSTICS
+try {
+    $env:ATTENDANCEAPP_DIAGNOSTICS = '1'
+    Start-Process -FilePath '.\AttendanceApp.exe' -Wait
+} finally {
+    $env:ATTENDANCEAPP_DIAGNOSTICS = $prior
+}
+```
+
+On normal exit the application writes aggregate counters to
+`%APPDATA%\AttendanceApp\performance-2.1.3.txt`, or to the directory specified
+by `ATTENDANCEAPP_DATA_DIR`. The file contains no names, typed text, document
+contents or file paths. Each diagnostic run replaces the previous report.

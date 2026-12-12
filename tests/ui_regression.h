@@ -248,6 +248,9 @@ void TestUiRedraw() {
         "settings prewarm stays hidden after creation and layout");
   Check(GetText(SettingsControl(settings, IDC_SETTINGS_TITLE)) == L"Settings",
         "single settings title");
+  Check(!(GetWindowLongPtrW(SettingsControl(settings,IDC_SETTINGS_RETRY),GWL_STYLE)&WS_VISIBLE) &&
+            !(GetWindowLongPtrW(SettingsControl(settings,IDC_SETTINGS_SAVE_STATUS),GWL_STYLE)&WS_VISIBLE),
+        "first opening does not overlap Close with hidden retry controls");
   HWND fpsInput = SettingsControl(settings, IDC_SETTINGS_SCROLL_FPS);
   RECT fpsText{}, fpsClient{};
   SendMessageW(fpsInput, EM_GETRECT, 0, (LPARAM)&fpsText);
@@ -487,7 +490,24 @@ void TestUiRedraw() {
   auto oldAnimation = Settings().animationLevel;
   Settings().animationLevel = AnimationLevel::Advanced;
   DWORD warmedGdi = 0, warmedUser = 0;
-  for (int cycle = 0; cycle < 30; ++cycle) {
+  // Native USER counts include temporary handles outside the settings tree.
+  // Check the tree on every cycle as well as two equal sampling windows, 100
+  // cycles apart. A single foreground change should not decide the result.
+  auto childCount=[](HWND window){
+    unsigned count=0;
+    EnumChildWindows(window,[](HWND,LPARAM data)->BOOL{
+      ++*reinterpret_cast<unsigned*>(data); return TRUE;
+    },(LPARAM)&count);
+    return count;
+  };
+  auto children=childCount(settings);
+  constexpr int warmup=40;
+  std::array<DWORD,10> users{},gdis{};
+  auto median=[](auto data){
+    std::sort(data.begin(),data.end());
+    return data[data.size()/2];
+  };
+  for(int cycle=0;cycle<warmup+100;++cycle){
     ShowSettingsWindow();
     StopAnimationThread();
     Check(IsWindowVisible(settings) &&
@@ -544,15 +564,23 @@ void TestUiRedraw() {
       throw std::runtime_error(
           "close completion hides without destroying settings");
     }
-    if (cycle == 0) {
-      warmedGdi = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
-      warmedUser = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+    Check(!(GetWindowLongPtrW(settings,GWL_EXSTYLE)&WS_EX_LAYERED),
+          "hidden settings releases transient layered style");
+    Check(childCount(settings)==children,"no orphaned or duplicated settings fields");
+    GdiFlush();
+    auto slot=(cycle+1)%users.size();
+    users[slot]=GetGuiResources(GetCurrentProcess(),GR_USEROBJECTS);
+    gdis[slot]=GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS);
+    if((cycle+1)%10==0)
+      std::cout<<"settings cycle="<<(cycle+1)<<" median_gdi="<<median(gdis)
+               <<" median_user="<<median(users)<<" children="<<children<<std::endl;
+    if(cycle==warmup-1){
+      warmedGdi=median(gdis);
+      warmedUser=median(users);
     }
   }
-  Check(GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS) <= warmedGdi + 4,
-        "cached settings cycles do not accumulate GDI objects");
-  Check(GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS) <= warmedUser + 2,
-        "cached settings cycles do not accumulate USER objects");
+  Check(median(gdis)<=warmedGdi+4,"cached settings cycles do not accumulate GDI objects");
+  Check(median(users)<=warmedUser+2,"cached settings cycles do not accumulate USER objects");
   Settings().animationLevel = AnimationLevel::Off;
   RestartAnimation(settings, AnimChannel::Reveal, 1, 240);
   Check(GetAnimationValue(settings, AnimChannel::Reveal, 0) == 1,

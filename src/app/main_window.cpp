@@ -1,4 +1,4 @@
-#include "ui/popup_exit.h"
+#include "animation/metrics.h"
 #include "ui/feedback.h"
 #include "app/main_window.h"
 #include "model/workbook.h"
@@ -39,15 +39,9 @@ namespace attendance {
 
 
 
-LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam){
-    switch (msg) {
-    case WM_APP_REPORT_READY:
-        DispatchReportCompletions();
-        return 0;
-    case WM_CREATE: {
+static LRESULT CreateMainControls(HWND hwnd) {
         Ui().hwnd = hwnd;
         ApplyThemePalette();
-        ApplyGlassTitleBar(hwnd);
         RecreateFonts();
 
         HWND title = MakeControl(L"STATIC", L"Attendance Manager", 0, IDC_TITLE);
@@ -123,37 +117,8 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam){
         }
         return 0;
     }
-    case WM_SETTINGCHANGE:
-    case WM_THEMECHANGED:
-        RefreshOpenAppTitleBars(true);
-        return DefWindowProcW(hwnd, msg, wParam, lParam);
-    case WM_SIZE:
-        ResizeLayout(hwnd);
-        return 0;
-    case WM_ENTERSIZEMOVE:
-        Ui().liveResizing = true;
-        return 0;
-    case WM_EXITSIZEMOVE:
-        Ui().liveResizing = false;
-        ResizeLayout(hwnd);
-        InvalidateRect(hwnd, nullptr, FALSE);
-        UpdateWindow(hwnd);
-        return 0;
-    case WM_VSCROLL:
-        ScrollMainWindow(hwnd, SB_VERT, LOWORD(wParam), 0);
-        return 0;
-    case WM_HSCROLL:
-        ScrollMainWindow(hwnd, SB_HORZ, LOWORD(wParam), 0);
-        return 0;
-    case WM_MOUSEWHEEL:
-        if (Ui().openThemedPopupMenus > 0) return 0;
-        ScrollMainWindow(hwnd, SB_VERT, 0, GET_WHEEL_DELTA_WPARAM(wParam));
-        return 0;
-    case WM_MOUSEHWHEEL:
-        if (Ui().openThemedPopupMenus > 0) return 0;
-        ScrollMainWindow(hwnd, SB_HORZ, 0, GET_WHEEL_DELTA_WPARAM(wParam));
-        return 0;
-    case WM_COMMAND: {
+
+static LRESULT HandleMainCommand(HWND hwnd, WPARAM wParam, LPARAM lParam) {
         if(Document().loading && LOWORD(wParam)!=IDC_SETTINGS)return 0;
         if (HIWORD(wParam) == CBN_DROPDOWN) {
             StartAnimation((HWND)lParam, AnimChannel::ComboOpen, 1.0, 240);
@@ -209,10 +174,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam){
             if (!ValidateInputField(sheetName, MAX_METADATA_FIELD_BYTES) || !CanAppendSheets(1)) return 0;
             auto next = Document().sheets;
             next.push_back(MakeSheet(sheetName));
-            if (!ValidateWorkbookInput(next)) return 0;
-            PushUndo();
-            Document().sheets = std::move(next);
-            MarkDirty();
+            if (!CommitWorkbookInput(std::move(next))) return 0;
             Document().activeSheet = (int)Document().sheets.size() - 1;
             Document().Records().clear();
             Document().visibleRows.clear();
@@ -229,8 +191,45 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam){
             return 0;
         }
         }
-        break;
+        return DefWindowProcW(hwnd, WM_COMMAND, wParam, lParam);
     }
+
+LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam){
+    switch (msg) {
+    case WM_APP_REPORT_READY:
+        DispatchReportCompletions();
+        return 0;
+    case WM_CREATE: return CreateMainControls(hwnd);
+    case WM_SETTINGCHANGE:
+    case WM_THEMECHANGED:
+        RefreshOpenAppTitleBars();
+        return DefWindowProcW(hwnd, msg, wParam, lParam);
+    case WM_SIZE:
+        if (wParam != SIZE_MINIMIZED) RequestMainResize(hwnd);
+        return 0;
+    case WM_ENTERSIZEMOVE:
+        Ui().liveResizing = true;
+        return 0;
+    case WM_EXITSIZEMOVE:
+        Ui().liveResizing = false;
+        FlushMainResize(hwnd);
+        RequestMainResize(hwnd);
+        return 0;
+    case WM_VSCROLL:
+        ScrollMainWindow(hwnd, SB_VERT, LOWORD(wParam), 0);
+        return 0;
+    case WM_HSCROLL:
+        ScrollMainWindow(hwnd, SB_HORZ, LOWORD(wParam), 0);
+        return 0;
+    case WM_MOUSEWHEEL:
+        if (Ui().openThemedPopupMenus > 0) return 0;
+        ScrollMainWindow(hwnd, SB_VERT, 0, GET_WHEEL_DELTA_WPARAM(wParam));
+        return 0;
+    case WM_MOUSEHWHEEL:
+        if (Ui().openThemedPopupMenus > 0) return 0;
+        ScrollMainWindow(hwnd, SB_HORZ, 0, GET_WHEEL_DELTA_WPARAM(wParam));
+        return 0;
+    case WM_COMMAND: return HandleMainCommand(hwnd, wParam, lParam);
     case WM_KEYDOWN:
         if (ExecuteMainShortcut(wParam)) return 0;
         if (ShortcutMatches(Settings().shortcutCommand, wParam)) {
@@ -239,6 +238,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam){
         }
         break;
     case WM_TIMER:
+        if(wParam==LayoutTimer) { FlushMainResize(hwnd); return 0; }
         if (wParam == 1) AutoSaveNow();
         else if (wParam == 2) {
             KillTimer(hwnd, 2);
@@ -260,10 +260,12 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam){
         break;
     }
     case WM_PAINT: {
+      WorkSample paintSample;
         PAINTSTRUCT ps{};
         HDC hdc = BeginPaint(hwnd, &ps);
         PaintAppBackground(hwnd, hdc);
         EndPaint(hwnd, &ps);
+        if(DiagnosticsEnabled()) ++Counters().mainPaints;
         return 0;
     }
     case WM_NOTIFY: {
@@ -326,6 +328,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam){
     case WM_APP_ANIMATION_TICK:
         AcknowledgeAnimationTick(hwnd);
         UpdateThemeTransitionFrame();
+        if(IsIconic(hwnd) || !IsWindowVisible(hwnd)) return 0;
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
     case WM_APP_PREWARM_SETTINGS:
@@ -396,9 +399,9 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam){
         DestroyWindow(hwnd);
         return 0;
     case WM_DESTROY:
+        ReleaseMainLayout(hwnd);
         StopReportJobs();
         StopOperationFeedback();
-        StopPopupExit();
         KillTimer(hwnd, 1);
         KillTimer(hwnd, 2);
         RemoveAnimationState(hwnd);

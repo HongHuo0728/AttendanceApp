@@ -76,8 +76,7 @@ std::function<bool()> PrepareHtmlExport(const std::wstring& path) {
     report.reportTemplate = Settings().reportTemplate;
     report.columns = {Tr(L"Date/Time", L"\u65e5\u671f\u65f6\u95f4"), Tr(L"Name", L"\u59d3\u540d"),
         Tr(L"Status", L"\u72b6\u6001"), Tr(L"Other", L"\u5176\u4ed6")};
-    report.statuses = {StatusDisplayText(L"Present"), StatusDisplayText(L"Absent"),
-        StatusDisplayText(L"Late"), StatusDisplayText(L"Other"), StatusDisplayText(L"Leave"), StatusDisplayText(L"Pending")};
+    report.statuses = LocalizedStatusLabels();
     report.titles = {Tr(L"Attendance", L"\u51fa\u52e4\u7387"),
         Tr(L"Print / Save as PDF", L"\u6253\u5370 / \u53e6\u5b58\u4e3a PDF"),
         Tr(L"Report template", L"\u62a5\u544a\u6a21\u677f"), ReportTemplateName(report.reportTemplate),

@@ -1,4 +1,5 @@
 #include "ui/feedback.h"
+#include "ui/title_bar.h"
 #include "animation/scheduler.h"
 #include "localization/strings.h"
 #include "settings/state.h"
@@ -234,8 +235,10 @@ void EnsureNotice() {
   notice = CreateWindowExW(
       WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT, wc.lpszClassName,
       L"", WS_POPUP, 0, 0, 520, 100, Ui().hwnd, nullptr, wc.hInstance, nullptr);
-  if (notice)
+  if (notice) {
+    ApplyWindowAppearance(notice);
     ClipPaperWindow(notice, 1, false);
+  }
 }
 } // namespace
 OperationId BeginOperation(HWND button, const std::wstring &label) {

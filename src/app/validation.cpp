@@ -8,6 +8,12 @@
 #include "model/operations.h"
 
 namespace attendance {
+bool CommitWorkbookInput(std::vector<AttendanceSheet> next){
+    auto issue=CommitWorkbook(std::move(next));
+    if(issue==WorkbookValidationIssue::None) return true;
+    ShowWorkbookValidationError(issue);
+    return false;
+}
 
 size_t TotalStudentCount();
 size_t TotalRecordCount();
@@ -25,13 +31,6 @@ void ShowWorkbookValidationError(WorkbookValidationIssue issue){
 bool ValidateInputField(const std::wstring& value, size_t maximumBytes){
     if (WorkbookFieldIsValid(value, maximumBytes)) return true;
     ShowWorkbookValidationError(WorkbookValidationIssue::FieldTooLarge);
-    return false;
-}
-
-bool ValidateWorkbookInput(const std::vector<AttendanceSheet>& sheets){
-    auto issue = ValidateWorkbookModel(sheets);
-    if (issue == WorkbookValidationIssue::None) return true;
-    ShowWorkbookValidationError(issue);
     return false;
 }
 

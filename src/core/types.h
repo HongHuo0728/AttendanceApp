@@ -210,28 +210,6 @@ struct ThemedMenuState {
   int bufferHeight = 0;
 };
 
-enum class AccentState : int {
-  Disabled = 0,
-  BlurBehind = 3,
-  AcrylicBlurBehind = 4
-};
-
-struct AccentPolicy {
-  AccentState state = AccentState::Disabled;
-  DWORD flags = 0;
-  DWORD gradientColor = 0;
-  DWORD animationId = 0;
-};
-
-struct WindowCompositionAttributeData {
-  int attribute = 0;
-  void *data = nullptr;
-  SIZE_T size = 0;
-};
-
-using SetWindowCompositionAttributeFn =
-    BOOL(WINAPI *)(HWND, WindowCompositionAttributeData *);
-
 struct TitleBarVisualState {
   COLORREF caption = RGB(18, 18, 18);
   COLORREF text = RGB(255, 255, 255);
@@ -296,22 +274,5 @@ struct PptStats {
 };
 
 enum class AutosaveResult { Skipped, Saved, Failed };
-
-struct ComboListScrollState {
-  HWND combo = nullptr;
-  double startPx = 0.0;
-  double currentPx = 0.0;
-  double targetPx = 0.0;
-  uint64_t startMs = 0;
-  uint32_t durationMs = 220;
-  int hoverIndex = -1;
-  bool active = false;
-  HDC bufferDc = nullptr;
-  HBITMAP bufferBitmap = nullptr;
-  HGDIOBJ bufferOldBitmap = nullptr;
-  int bufferWidth = 0;
-  int bufferHeight = 0;
-  std::vector<std::wstring> cachedItems;
-};
 
 } // namespace attendance

@@ -6,6 +6,7 @@
 #include "settings/state.h"
 #include "ui/appearance.h"
 #include "ui/combobox.h"
+#include "ui/gdi.h"
 #include "ui/redraw.h"
 #include "ui/state.h"
 #include "ui/title_bar.h"
@@ -26,15 +27,19 @@ void RedrawThemePopups(bool updateNow);
 void FinishThemeTransition();
 
 void ResetBrushes() {
-  if (Ui().bgBrush)
-    DeleteObject(Ui().bgBrush);
-  if (Ui().inputBrush)
-    DeleteObject(Ui().inputBrush);
-  if (Ui().panelBrush)
-    DeleteObject(Ui().panelBrush);
-  Ui().bgBrush = CreateSolidBrush(Ui().COLOR_BG);
-  Ui().inputBrush = CreateSolidBrush(Ui().COLOR_INPUT);
-  Ui().panelBrush = CreateSolidBrush(Ui().COLOR_PANEL);
+  OwnedGdi<HBRUSH> background(CreateSolidBrush(Ui().COLOR_BG)),
+      input(CreateSolidBrush(Ui().COLOR_INPUT)),
+      panel(CreateSolidBrush(Ui().COLOR_PANEL));
+  if (!background || !input || !panel)
+    return;
+  auto replace = [](HBRUSH &old, OwnedGdi<HBRUSH> &next) {
+    if (old)
+      DeleteObject(old);
+    old = next.release();
+  };
+  replace(Ui().bgBrush, background);
+  replace(Ui().inputBrush, input);
+  replace(Ui().panelBrush, panel);
 }
 
 ThemePalette BuildThemePalette(UiTheme theme, AccentTone accentTone) {
@@ -197,21 +202,14 @@ void RecreateFonts() {
   double scale = Settings().textScale == TextScale::Small   ? 0.90
                  : Settings().textScale == TextScale::Large ? 1.15
                                                             : 1.0;
-  Ui().font = CreateUiFont((int)std::lround(20 * scale), FW_NORMAL);
-  Ui().titleFont = CreateUiFont((int)std::lround(30 * scale), FW_SEMIBOLD);
-  Ui().smallFont = CreateUiFont((int)std::lround(17 * scale), FW_NORMAL);
-  if (!Ui().font || !Ui().titleFont || !Ui().smallFont) {
-    if (Ui().font)
-      DeleteObject(Ui().font);
-    if (Ui().titleFont)
-      DeleteObject(Ui().titleFont);
-    if (Ui().smallFont)
-      DeleteObject(Ui().smallFont);
-    Ui().font = oldFont;
-    Ui().titleFont = oldTitleFont;
-    Ui().smallFont = oldSmallFont;
+  OwnedGdi<HFONT> body(CreateUiFont((int)std::lround(20 * scale), FW_NORMAL)),
+      title(CreateUiFont((int)std::lround(30 * scale), FW_SEMIBOLD)),
+      smallText(CreateUiFont((int)std::lround(17 * scale), FW_NORMAL));
+  if (!body || !title || !smallText)
     return;
-  }
+  Ui().font = body.release();
+  Ui().titleFont = title.release();
+  Ui().smallFont = smallText.release();
   appliedFamily = Settings().fontFamily;
   appliedScale = Settings().textScale;
 
@@ -296,7 +294,7 @@ void RedrawThemeRoots(bool updateNow) {
   if (updateNow)
     flags |= RDW_UPDATENOW;
   for (HWND root : roots) {
-    if (!root || !IsWindow(root))
+    if (!root || !IsWindowVisible(root) || IsIconic(root))
       continue;
     RedrawWindow(root, nullptr, nullptr, flags);
   }
@@ -332,9 +330,6 @@ void FinishThemeTransition() {
   Settings().theme = Ui().themeTransition.targetTheme;
   SetThemePalette(Ui().themeTransition.target);
   ApplyDarkMode(Ui().hwnd);
-  ApplyGlassTitleBar(Ui().settingsWindow);
-  ApplyGlassTitleBar(Ui().chartWindow);
-  ApplyGlassTitleBar(Ui().quickRollCallWindow);
   ApplyThemedControls(Ui().settingsWindow);
   ApplyThemedControls(Ui().chartWindow);
   ApplyThemedControls(Ui().quickRollCallWindow);
@@ -374,7 +369,6 @@ void UpdateThemeTransitionFrame() {
       GetAnimationValue(Ui().hwnd, AnimChannel::ThemeTransition, 1.0);
   SetThemePalette(BlendThemePalette(Ui().themeTransition.start,
                                     Ui().themeTransition.target, progress));
-  RefreshOpenAppTitleBars(false);
   if (Ui().list) {
     ListView_SetBkColor(Ui().list, Ui().COLOR_PANEL);
     ListView_SetTextBkColor(Ui().list, Ui().COLOR_PANEL);
@@ -389,11 +383,10 @@ void UpdateThemeTransitionFrame() {
 }
 
 void ApplyDarkMode(HWND hwnd) {
-  BOOL value = IsRenderedPaletteDark() ? TRUE : FALSE;
-  if (hwnd)
-    DwmSetWindowAttribute(hwnd, 20, &value, sizeof(value));
   if (hwnd == Ui().hwnd)
-    ApplyGlassTitleBar(hwnd);
+    RefreshOpenAppTitleBars();
+  else
+    ApplyWindowAppearance(hwnd);
   ApplyThemedControls(hwnd);
   if (Ui().list) {
     ApplyNativeControlTheme(Ui().list);

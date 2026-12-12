@@ -16,8 +16,15 @@ bool Field(const std::wstring &s) {
   return WorkbookFieldIsValid(s, MAX_RECORD_FIELD_BYTES);
 }
 bool Commit(std::vector<AttendanceSheet> next, int active = -1) {
-  if (ValidateWorkbookModel(next) != WorkbookValidationIssue::None)
-    return false;
+  return CommitWorkbook(std::move(next), active) ==
+         WorkbookValidationIssue::None;
+}
+} // namespace
+WorkbookValidationIssue CommitWorkbook(std::vector<AttendanceSheet> next,
+                                       int active) {
+  auto issue = ValidateWorkbookModel(next);
+  if (issue != WorkbookValidationIssue::None)
+    return issue;
   PushUndo();
   Document().sheets = std::move(next);
   if (active >= 0) {
@@ -26,13 +33,14 @@ bool Commit(std::vector<AttendanceSheet> next, int active = -1) {
     Document().lessonFilter.clear();
   }
   MarkDirty();
-  return true;
+  return WorkbookValidationIssue::None;
 }
-} // namespace
-bool CourseNameAvailable(const std::wstring& name, int except) {
-  if (TrimWide(name).empty()) return false;
+bool CourseNameAvailable(const std::wstring &name, int except) {
+  if (TrimWide(name).empty())
+    return false;
   for (size_t i = 0; i < Document().sheets.size(); ++i)
-    if ((int)i != except && Document().sheets[i].name == name) return false;
+    if ((int)i != except && Document().sheets[i].name == name)
+      return false;
   return true;
 }
 std::vector<int> CurrentScopeRows() {
@@ -49,14 +57,15 @@ bool ChangeRecords(std::vector<int> rows, const std::wstring &status,
     return false;
   std::sort(rows.begin(), rows.end());
   rows.erase(std::unique(rows.begin(), rows.end()), rows.end());
-  if (rows.empty())
+  if (rows.empty() || rows.front() < 0 ||
+      (size_t)rows.back() >= Document().Records().size())
     return false;
-  auto next = Document().sheets;
-  auto &records = next.at(Document().activeSheet).records;
+  auto &sheet = Document().sheets.at(Document().activeSheet);
+  std::vector<RecordChange> changes;
+  changes.reserve(rows.size());
   for (int row : rows) {
-    if (row < 0 || static_cast<size_t>(row) >= records.size())
-      return false;
-    auto &r = records[row];
+    changes.push_back({(size_t)row, sheet.records[row]});
+    auto &r = changes.back().value;
     if (!status.empty())
       r.status = status;
     if (mode == NoteMode::Replace)
@@ -66,7 +75,15 @@ bool ChangeRecords(std::vector<int> rows, const std::wstring &status,
     if (!ValidStatusNote(r.status, r.other) || !Field(r.other))
       return false;
   }
-  return Commit(std::move(next));
+  if (ValidateRecordChanges(Document().sheets, &sheet, changes) !=
+      WorkbookValidationIssue::None)
+    return false;
+  PushUndo();
+  static_assert(std::is_nothrow_move_assignable_v<AttendanceRecord>);
+  for (auto &change : changes)
+    sheet.records[change.row] = std::move(change.value);
+  MarkDirty();
+  return true;
 }
 bool MakeUpRecord(const std::wstring &lesson, const std::wstring &name,
                   const std::wstring &status, const std::wstring &reason) {

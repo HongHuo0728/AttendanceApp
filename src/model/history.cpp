@@ -30,12 +30,11 @@ void TrimSnapshotHistory(std::vector<std::string>& history){
 }
 
 void PushUndo(){
-    SyncActiveSheet();
+    Document().redoStack.clear();
     std::string snapshot = SerializeWorkbook();
     if (snapshot.size() > MAX_HISTORY_SNAPSHOT_BYTES) return;
     Document().undoStack.push_back(std::move(snapshot));
     TrimSnapshotHistory(Document().undoStack);
-    Document().redoStack.clear();
 }
 
 void RestoreSnapshot(const std::string& snapshot){
@@ -55,10 +54,9 @@ void UndoLast(){
         ShowMessage(Tr(L"Nothing to undo.", L"\u6ca1\u6709\u53ef\u64a4\u9500\u7684\u64cd\u4f5c\u3002"));
         return;
     }
-    SyncActiveSheet();
     Document().redoStack.push_back(SerializeWorkbook());
     TrimSnapshotHistory(Document().redoStack);
-    std::string snapshot = Document().undoStack.back();
+    std::string snapshot = std::move(Document().undoStack.back());
     Document().undoStack.pop_back();
     RestoreSnapshot(snapshot);
 }
@@ -68,10 +66,9 @@ void RedoLast(){
         ShowMessage(Tr(L"Nothing to redo.", L"\u6ca1\u6709\u53ef\u91cd\u505a\u7684\u64cd\u4f5c\u3002"));
         return;
     }
-    SyncActiveSheet();
     Document().undoStack.push_back(SerializeWorkbook());
     TrimSnapshotHistory(Document().undoStack);
-    std::string snapshot = Document().redoStack.back();
+    std::string snapshot = std::move(Document().redoStack.back());
     Document().redoStack.pop_back();
     RestoreSnapshot(snapshot);
 }

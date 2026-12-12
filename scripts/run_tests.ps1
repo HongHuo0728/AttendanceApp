@@ -14,7 +14,7 @@ try {
   & (Join-Path $PSScriptRoot 'verify_reports.ps1') -DataRoot $data
   $snapshot=Get-TreeSnapshot $testRoot
   Assert-TestBudget $snapshot
-  $results+=[pscustomobject]@{Run=$i;Passed=$true;GeneratedBytes=$snapshot.Bytes;SampledBuildPeakBytes=$peak;Largest=$snapshot.Largest;Diagnostics=@([IO.File]::ReadAllLines((Join-Path $testRoot 'regression.out.log'))|Select-Object -Last 40)}
+  $results+=[pscustomobject]@{Run=$i;Passed=$true;GeneratedBytes=$snapshot.Bytes;SampledBuildPeakBytes=$peak;Largest=$snapshot.Largest;Diagnostics=@([IO.File]::ReadAllLines((Join-Path $testRoot 'regression.out.log'))|Select-Object -Last 100)}
   Write-Output "Run $i passed; test bytes: $($snapshot.Bytes)."
   Remove-ManagedTree $data
  }

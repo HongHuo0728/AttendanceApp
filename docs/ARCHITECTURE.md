@@ -33,7 +33,7 @@ Report labels are captured with the data. CSV/HTML/PPTX use the statistics perio
 
 ui/redraw owns UI-thread redraw transactions and buffered control frames. RedrawScope preserves a hidden window's visibility and counts nested scopes per HWND, so an inner layout cannot resume an outer update. Changed text is scheduled once; unchanged text is ignored. It deliberately never sends WM_SETREDRAW(TRUE) to an initially hidden window, as documented by [Microsoft's WM_SETREDRAW contract](https://learn.microsoft.com/en-us/windows/win32/gdi/wm-setredraw).
 
-Settings uses buffered child painting and a clipped viewport, without steady-state WS_EX_COMPOSITED or WS_EX_LAYERED. The main window uses per-control buffers because whole-window WS_EX_COMPOSITED caused missing native controls on the validation host. First showing either window explicitly repaints its complete child tree after hidden initialization. The application and test executable share the Common Controls v6 manifest, which enables native list-view double buffering. Owner-drawn buttons, toggles, statistics, headers and closed combos complete background/text/effect painting in a temporary buffer before presenting it. Native edit hover animation draws the border without invalidating the text client. Routine table changes preserve content instead of restarting a whole-list reveal. Theme ticks queue painting and update DWM caption attributes without forcing frame/client reconstruction; native light/dark theme calls are cached per HWND.
+Settings uses buffered child painting and a clipped viewport, without steady-state WS_EX_COMPOSITED or WS_EX_LAYERED. The main window uses per-control buffers because whole-window WS_EX_COMPOSITED caused missing native controls on the validation host. First showing either window explicitly repaints its complete child tree after hidden initialization. The application and test executable share the Common Controls v6 manifest, which enables native list-view double buffering. Owner-drawn buttons, toggles, statistics, headers and closed combos complete background/text/effect painting in a temporary buffer before presenting it. Native edit hover animation draws the border without invalidating the text client. Routine table changes preserve content instead of restarting a whole-list reveal. Theme ticks queue painting. Appearance attributes are applied on initialization and at theme boundaries. Win10 uses a native caption when the corner capability probe fails. Native light/dark theme calls are cached per HWND.
 
 Settings is a single row-major responsive form with labels above values, deferred layout positioning, one heading, shared actions, keyboard order and focus scrolling. Hidden prewarming finishes creation/theme/layout before the explicit ShowSettingsWindow call. There is no basic/advanced expansion state. Appearance preferences retain their existing persistence keys.
 
@@ -43,7 +43,7 @@ VERSION is the numeric version source. CMake and the direct MSVC generator deriv
 
 catalog.json is the editable translation source. Node regenerates catalog_data.h; --check performs no rewrite. Hong Kong vocabulary is also maintained in the independent zh_hk_strings.h dictionary. New feature phrases and the unified-settings appearance options are supplied for all 20 languages; missing legacy phrases use English outside Simplified Chinese; linguistic/visual review coverage is recorded separately from mechanical key coverage.
 
-See [Testing and storage](TESTING_AND_STORAGE.md) for generated-file ownership, budgets and cleanup, and [the 2.1.2 audit](V2.1.2_AUDIT.md) for actual validation.
+See [Testing and storage](TESTING_AND_STORAGE.md) for generated-file ownership, budgets and cleanup, and [the 2.1.3 audit](V2.1.3_AUDIT.md) for actual validation.
 
 
 ## 2.1.1 LTS maintenance
@@ -63,3 +63,12 @@ Growing UI mutations validate a copied whole workbook before adding undo history
 Roster CSV parsing is transactional and bounded. Only the first nonblank record can be a header; malformed quotes/UTF-8 reject the complete input. Spreadsheet-facing CSV quotes and prefixes formula-like text; database and workbook serialization stay lossless. PPTX XML replaces XML 1.0 forbidden control characters.
 
 Edit controls track IME composition. Main and modal loops dispatch composing key events before shortcuts/default dialog handling. Enter activates focused Cancel correctly; unmodified letter/number shortcuts do not interrupt text entry. Combo type-ahead supports spaces and repeated-letter cycling.
+
+## 2.1.3 maintenance
+
+See [module boundaries and lifetime rules](REFACTORING_2.1.3.md) and
+[performance measurements](PERFORMANCE_2.1.3.md). The UI thread owns windows,
+layout caches, active preferences, documents and GDI resources. The scheduler
+advances channel values on a worker and posts asynchronous notifications.
+Report jobs own immutable input snapshots. Their callbacks run only on the UI
+thread while the original owner generation is valid.

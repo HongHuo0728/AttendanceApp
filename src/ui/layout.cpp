@@ -1,10 +1,11 @@
 #include "ui/layout.h"
+#include "animation/metrics.h"
 #include "core/constants.h"
 #include "settings/fonts.h"
 #include "settings/state.h"
 #include "ui/common.h"
+#include "ui/gdi.h"
 #include "ui/motion.h"
-#include "ui/redraw.h"
 #include "ui/state.h"
 
 namespace attendance {
@@ -31,34 +32,143 @@ void ToggleFullscreen(HWND hwnd) {
   }
 }
 
-void ResizeLayout(HWND hwnd) {
-  static bool inLayout = false;
-  if (inLayout)
-    return;
-  inLayout = true;
+namespace {
+struct Placement {
+  HWND child{};
+  int x{}, y{}, width{}, height{};
+  UINT flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+};
+struct Metrics {
+  HFONT font{};
+  std::wstring text;
+  int width = -1, height = -1, wrapWidth = -1, wrapped = -1, single = -1;
+};
+struct LayoutCache {
+  HWND owner{};
+  int width = 0, height = 0;
+  bool pending = false, running = false;
+  std::vector<Placement> placements;
+  std::map<HWND, Placement> applied;
+  std::map<HWND, Metrics> metrics;
+} cache;
 
+int MeasureFieldLayout(HDC dc, HWND field, int dimension) {
+  auto &m = cache.metrics[field];
+  auto font = (HFONT)SendMessageW(field, WM_GETFONT, 0, 0);
+  // Height is a font metric. Do not retain user-entered edit text.
+  auto text = dimension == 0 ? std::wstring{} : GetText(field);
+  if (m.font != font || (dimension != 0 && text != m.text)) {
+    m = {};
+    m.font = font;
+    m.text = std::move(text);
+  }
+  if (!dimension && m.height >= 0)
+    return m.height;
+  if (dimension < 0 && m.width >= 0)
+    return m.width;
+  if (dimension > 0 && m.wrapWidth == dimension)
+    return m.wrapped;
+  if (!dc)
+    return dimension < 0 ? 160 : 24;
+  Selection selected(dc, font ? font : GetStockObject(SYSTEM_FONT));
+  if (!selected)
+    return dimension < 0 ? 160 : 24;
+  if (!dimension) {
+    TEXTMETRICW info{};
+    if (!GetTextMetricsW(dc, &info))
+      return 24;
+    return m.height =
+               std::max(18, (int)(info.tmHeight + info.tmExternalLeading));
+  }
+  if (m.width < 0) {
+    SIZE size{};
+    if (!GetTextExtentPoint32W(dc, m.text.c_str(), (int)m.text.size(), &size))
+      return dimension < 0 ? 160 : 24;
+    m.width = size.cx;
+  }
+  if (dimension < 0)
+    return m.width;
+  const bool fits = m.width + 2 <= dimension &&
+                    m.text.find_first_of(L"\r\n") == std::wstring::npos;
+  if (fits && m.single >= 0)
+    return m.single;
+  RECT box{0, 0, std::max(16, dimension), 0};
+  DrawTextW(dc, m.text.c_str(), -1, &box,
+            DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
+  m.wrapWidth = dimension;
+  m.wrapped = std::max(18, (int)box.bottom);
+  if (fits)
+    m.single = m.wrapped;
+  return m.wrapped;
+}
+
+void ApplyPositions() {
+  std::vector<Placement> changed;
+  for (auto p : cache.placements) {
+    p.x -= Ui().scrollX;
+    p.y -= Ui().scrollY;
+    auto it = cache.applied.find(p.child);
+    if (it != cache.applied.end()) {
+      const auto &old = it->second;
+      if (p.x == old.x && p.y == old.y)
+        p.flags |= SWP_NOMOVE;
+      if (p.width == old.width && p.height == old.height)
+        p.flags |= SWP_NOSIZE;
+      if ((p.flags & SWP_NOMOVE) && (p.flags & SWP_NOSIZE))
+        continue;
+    }
+    changed.push_back(p);
+  }
+  if (changed.empty())
+    return;
+  HDWP batch = BeginDeferWindowPos((int)changed.size());
+  for (const auto &p : changed) {
+    if (!batch)
+      break;
+    batch = DeferWindowPos(batch, p.child, nullptr, p.x, p.y, p.width, p.height,
+                           p.flags);
+  }
+  const bool committed = batch && EndDeferWindowPos(batch);
+  for (const auto &p : changed) {
+    if (committed ||
+        SetWindowPos(p.child, nullptr, p.x, p.y, p.width, p.height, p.flags))
+      cache.applied[p.child] = p;
+    else
+      cache.applied.erase(p.child);
+  }
+}
+
+void ApplyScroll(HWND hwnd) {
+  if (cache.owner != hwnd || cache.placements.empty()) {
+    ResizeLayout(hwnd);
+    return;
+  }
+  SetScrollPos(hwnd, SB_HORZ, Ui().scrollX, TRUE);
+  SetScrollPos(hwnd, SB_VERT, Ui().scrollY, TRUE);
+  ApplyPositions();
+}
+
+void MeasureAndArrange(HWND hwnd) {
   RECT rc{};
   GetClientRect(hwnd, &rc);
   int w = rc.right - rc.left;
   int h = rc.bottom - rc.top;
   if (w <= 0 || h <= 0) {
-    inLayout = false;
     return;
   }
 
-  RedrawScope redraw(hwnd);
-
+  WindowDC measurement(hwnd);
+  auto Measure = [&](HWND field, int width) {
+    return MeasureFieldLayout(measurement.get(), field, width);
+  };
   int layoutW = std::max(w, MIN_LAYOUT_W);
   int layoutH = std::max(h, MIN_LAYOUT_H);
 
   const bool compact = Settings().layoutDensity == LayoutDensity::Compact;
   const bool spacious = Settings().layoutDensity == LayoutDensity::Spacious;
   int pad = compact ? 20 : spacious ? 36 : 28;
-  struct Placement {
-    HWND child;
-    int x, y, width, height;
-  };
-  std::vector<Placement> placements;
+  auto &placements = cache.placements;
+  placements.clear();
   auto moveHwnd = [&](HWND child, int x, int y, int width, int height) {
     if (child)
       placements.push_back({child, x, y, width, height});
@@ -69,19 +179,18 @@ void ResizeLayout(HWND hwnd) {
 
   int titleY = compact ? 14 : spacious ? 28 : 20;
   int courseW = 300;
-  int courseBtnW = std::max(
-      124, MeasuredTextWidth(GetDlgItem(hwnd, IDC_COURSE_OPTIONS)) + 40);
+  int courseBtnW =
+      std::max(124, Measure(GetDlgItem(hwnd, IDC_COURSE_OPTIONS), -1) + 40);
   int courseX = std::max(pad + 520, layoutW - pad - courseW - courseBtnW - 12);
   moveHwnd(Ui().courseCombo, courseX, titleY + 6, courseW, 430);
   move(IDC_COURSE_OPTIONS, courseX + courseW + 12, titleY + 6, courseBtnW,
        ComboItemHeight() + 6);
 
   int titleWidth = std::max(200, courseX - pad - 24);
-  int titleHeight =
-      WrappedTextHeight(GetDlgItem(hwnd, IDC_TITLE), titleWidth) + 4;
+  int titleHeight = Measure(GetDlgItem(hwnd, IDC_TITLE), titleWidth) + 4;
   int subtitleWidth = std::min(720, titleWidth);
   int subtitleHeight =
-      WrappedTextHeight(GetDlgItem(hwnd, IDC_SUBTITLE), subtitleWidth) + 4;
+      Measure(GetDlgItem(hwnd, IDC_SUBTITLE), subtitleWidth) + 4;
   move(IDC_TITLE, pad, titleY, titleWidth, titleHeight);
   move(IDC_SUBTITLE, pad, titleY + titleHeight + 8, subtitleWidth,
        subtitleHeight);
@@ -125,15 +234,15 @@ void ResizeLayout(HWND hwnd) {
   int listX = pad;
   int listW = std::max(720, layoutW - pad * 2);
   int clearW =
-      std::max(136, MeasuredTextWidth(GetDlgItem(hwnd, IDC_CLEAR_FILTER)) + 32);
+      std::max(136, Measure(GetDlgItem(hwnd, IDC_CLEAR_FILTER), -1) + 32);
   int filterLabelW =
-      std::max(74, MeasuredTextWidth(GetDlgItem(hwnd, IDC_FILTER_LABEL)) + 16);
+      std::max(74, Measure(GetDlgItem(hwnd, IDC_FILTER_LABEL), -1) + 16);
   int filterW = std::min(460, std::max(240, listW / 3));
   int fieldH = std::max(compact    ? 32
                         : spacious ? 44
                                    : 36,
-                        MeasuredTextHeight(Ui().filterEdit) + 16);
-  int filterLabelH = MeasuredTextHeight(GetDlgItem(hwnd, IDC_FILTER_LABEL)) + 4;
+                        Measure(Ui().filterEdit, 0) + 16);
+  int filterLabelH = Measure(GetDlgItem(hwnd, IDC_FILTER_LABEL), 0) + 4;
   int fieldLabelOffset = std::max(0, (fieldH - filterLabelH) / 2);
   move(IDC_FILTER_LABEL, listX, filterY + fieldLabelOffset, filterLabelW,
        filterLabelH);
@@ -164,21 +273,20 @@ void ResizeLayout(HWND hwnd) {
   for (int id : {IDC_PRESENT, IDC_ABSENT, IDC_LATE, IDC_OTHER_STATUS, IDC_LEAVE,
                  IDC_PENDING, IDC_SAVE, IDC_EXPORT_CSV})
     dockPrimaryH = std::max(
-        dockPrimaryH,
-        WrappedTextHeight(GetDlgItem(hwnd, id), primaryCell - 24) + 16);
+        dockPrimaryH, Measure(GetDlgItem(hwnd, id), primaryCell - 24) + 16);
   for (int id : {IDC_ADD_UPDATE, IDC_EDIT_SELECTED, IDC_ALL_PRESENT, IDC_NEW,
                  IDC_IMPORT, IDC_DELETE, IDC_TOOLS, IDC_SETTINGS})
-    drawerH = std::max(
-        drawerH, WrappedTextHeight(GetDlgItem(hwnd, id), drawerCell - 24) + 16);
-  int footerH = std::max(MeasuredTextHeight(GetDlgItem(hwnd, IDC_HINT)),
-                         MeasuredTextHeight(GetDlgItem(hwnd, IDC_STATS))) +
+    drawerH =
+        std::max(drawerH, Measure(GetDlgItem(hwnd, id), drawerCell - 24) + 16);
+  int footerH = std::max(Measure(GetDlgItem(hwnd, IDC_HINT), 0),
+                         Measure(GetDlgItem(hwnd, IDC_STATS), 0)) +
                 2;
   int bottomPad = std::max(compact ? 22 : spacious ? 36 : 28, footerH + 10);
   int dockGap = compact ? 10 : spacious ? 22 : 16;
   int editorH = std::max(compact    ? 34
                          : spacious ? 46
                                     : 38,
-                         MeasuredTextHeight(Ui().dateEdit) + 16);
+                         Measure(Ui().dateEdit, 0) + 16);
   int composerGap = std::max(compact ? 54 : spacious ? 82 : 66, editorH + 16);
   int listBottomGap = compact ? 14 : spacious ? 28 : 20;
   int composerW = std::min(1060, layoutW - pad * 2);
@@ -186,9 +294,9 @@ void ResizeLayout(HWND hwnd) {
   int dateW = std::max(210, composerW / 4);
   int nameW = std::max(240, composerW / 4);
   int otherW = composerW - dateW - nameW - 32;
-  int labelH = std::max({WrappedTextHeight(GetDlgItem(hwnd, 2001), dateW),
-                         WrappedTextHeight(GetDlgItem(hwnd, 2002), nameW),
-                         WrappedTextHeight(GetDlgItem(hwnd, 2003), otherW)}) +
+  int labelH = std::max({Measure(GetDlgItem(hwnd, 2001), dateW),
+                         Measure(GetDlgItem(hwnd, 2002), nameW),
+                         Measure(GetDlgItem(hwnd, 2003), otherW)}) +
                4;
   int listY = filterY + fieldH + 16;
   // Reserve the entire composer, including its labels, before placing the list.
@@ -211,7 +319,7 @@ void ResizeLayout(HWND hwnd) {
            editorH);
 
   int primaryGap = compact ? 8 : spacious ? 18 : 12;
-  int primaryW = std::clamp((layoutW - pad * 2 - primaryGap * 7) / 8, 100, 148);
+  int primaryW = primaryCell;
   int primaryTotalW = primaryW * 8 + primaryGap * 7;
   int primaryX = pad + (layoutW - pad * 2 - primaryTotalW) / 2;
   move(IDC_PRESENT, primaryX, dockY, primaryW, dockPrimaryH);
@@ -231,7 +339,7 @@ void ResizeLayout(HWND hwnd) {
        dockPrimaryH);
 
   int drawerGap = compact ? 6 : spacious ? 14 : 10;
-  int drawerW = std::clamp((layoutW - pad * 2 - drawerGap * 7) / 8, 112, 148);
+  int drawerW = drawerCell;
   int drawerTotalW = drawerW * 8 + drawerGap * 7;
   int drawerX = pad + (layoutW - pad * 2 - drawerTotalW) / 2;
   move(IDC_ADD_UPDATE, drawerX, drawerY, drawerW, drawerH);
@@ -282,27 +390,66 @@ void ResizeLayout(HWND hwnd) {
   si.nPos = Ui().scrollY;
   SetScrollInfo(hwnd, SB_VERT, &si, TRUE);
 
-  // Scrollbar visibility can change the client area synchronously.
-  GetClientRect(hwnd, &rc);
-  Ui().scrollX =
-      std::clamp(Ui().scrollX, 0, std::max(0, layoutW - (int)rc.right));
-  Ui().scrollY =
-      std::clamp(Ui().scrollY, 0, std::max(0, layoutH - (int)rc.bottom));
-  HDWP batch = BeginDeferWindowPos((int)placements.size());
-  for (const auto &p : placements) {
-    if (batch)
-      batch = DeferWindowPos(batch, p.child, nullptr, p.x - Ui().scrollX,
-                             p.y - Ui().scrollY, p.width, p.height,
-                             SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
-  }
-  if (batch)
-    EndDeferWindowPos(batch);
-  else
-    for (const auto &p : placements)
-      MoveWindow(p.child, p.x - Ui().scrollX, p.y - Ui().scrollY, p.width,
-                 p.height, FALSE);
+  cache.width = w;
+  cache.height = h;
+}
+} // namespace
 
-  inLayout = false;
+void ResizeLayout(HWND hwnd) {
+  if (!hwnd || cache.running || IsIconic(hwnd))
+    return;
+  if (cache.owner != hwnd) {
+    cache = {};
+    cache.owner = hwnd;
+  }
+  WorkSample layoutSample(true);
+  cache.running = true;
+  // A scrollbar can change the opposite axis synchronously. Settle both
+  // dimensions before moving any children, keeping reentrant WM_SIZE inert.
+  for (int pass = 0; pass < 3; ++pass) {
+    MeasureAndArrange(hwnd);
+    RECT client{};
+    GetClientRect(hwnd, &client);
+    if (!client.right || !client.bottom ||
+        (client.right == cache.width && client.bottom == cache.height))
+      break;
+  }
+  ApplyPositions();
+  cache.running = false;
+}
+
+void RequestMainResize(HWND window) {
+  if (cache.running || IsIconic(window))
+    return;
+  RECT bounds{};
+  GetClientRect(window, &bounds);
+  if (!bounds.right || !bounds.bottom)
+    return;
+  if (cache.owner == window && bounds.right == cache.width &&
+      bounds.bottom == cache.height)
+    return;
+  if (Ui().liveResizing) {
+    if (cache.pending)
+      return;
+    cache.pending = SetTimer(window, LayoutTimer, 15, nullptr) != 0;
+    if (cache.pending)
+      return;
+  }
+  ResizeLayout(window);
+}
+
+void FlushMainResize(HWND window) {
+  if (!cache.pending)
+    return;
+  KillTimer(window, LayoutTimer);
+  cache.pending = false;
+  ResizeLayout(window);
+}
+
+void ReleaseMainLayout(HWND window) {
+  KillTimer(window, LayoutTimer);
+  if (cache.owner == window)
+    cache = {};
 }
 
 void EnsureMainControlVisible(HWND control) {
@@ -327,7 +474,7 @@ void EnsureMainControlVisible(HWND control) {
   if (x != Ui().scrollX || y != Ui().scrollY) {
     Ui().scrollX = x;
     Ui().scrollY = y;
-    ResizeLayout(hwnd);
+    ApplyScroll(hwnd);
   }
 }
 
@@ -386,7 +533,7 @@ void ScrollMainWindow(HWND hwnd, int bar, int code, int wheelDelta) {
     Ui().scrollY = next;
   else
     Ui().scrollX = next;
-  ResizeLayout(hwnd);
+  ApplyScroll(hwnd);
 }
 
 } // namespace attendance

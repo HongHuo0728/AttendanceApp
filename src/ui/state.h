@@ -54,7 +54,6 @@ struct UiState {
   COLORREF COLOR_SELECTED = RGB(42, 42, 42);
   COLORREF COLOR_CHECK_FILL = RGB(0, 0, 0);
   ThemeTransitionState themeTransition;
-  std::map<HWND, ComboListScrollState> comboListScrollStates;
 };
 
 UiState &Ui();

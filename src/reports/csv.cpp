@@ -19,8 +19,7 @@ namespace attendance {
 std::function<bool()> PrepareCsvExport(const std::wstring& path) {
     const ReportLabels headers = {Tr(L"Date/Time", L"\u65e5\u671f\u65f6\u95f4"),
         Tr(L"Name", L"\u59d3\u540d"), Tr(L"Status", L"\u72b6\u6001"), Tr(L"Other", L"\u5176\u4ed6")};
-    const ReportLabels statuses = {StatusDisplayText(L"Present"), StatusDisplayText(L"Absent"),
-        StatusDisplayText(L"Late"), StatusDisplayText(L"Other"), StatusDisplayText(L"Leave"), StatusDisplayText(L"Pending")};
+    const ReportLabels statuses = LocalizedStatusLabels();
     auto records=Document().Records();
     auto range=Document().statsRange;auto today=TodayDateKey();
     return [path, headers, statuses, range, today, records = std::move(records)] {

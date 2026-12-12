@@ -43,10 +43,7 @@ void AddCourse(){
     if (!ValidateCourseNameInput(name) || !ValidateInputField(name, MAX_METADATA_FIELD_BYTES) || !CanAppendSheets(1)) return;
     auto next = Document().sheets;
     next.push_back(MakeSheet(name));
-    if (!ValidateWorkbookInput(next)) return;
-    PushUndo();
-    Document().sheets = std::move(next);
-    MarkDirty();
+    if (!CommitWorkbookInput(std::move(next))) return;
     Document().activeSheet = (int)Document().sheets.size() - 1;
     Document().visibleRows.clear();
     Document().lessonFilter.clear();
@@ -65,10 +62,7 @@ void RenameCurrentCourse(){
     if (!ValidateCourseNameInput(name, Document().activeSheet) || !ValidateInputField(name, MAX_METADATA_FIELD_BYTES)) return;
     auto next = Document().sheets;
     next[Document().activeSheet].name = name;
-    if (!ValidateWorkbookInput(next)) return;
-    PushUndo();
-    Document().sheets = std::move(next);
-    MarkDirty();
+    if (!CommitWorkbookInput(std::move(next))) return;
     RefreshCourseCombo();
 }
 
@@ -144,10 +138,7 @@ void ImportRosterCsv(){
             auto& target = next[Document().activeSheet];
             target.students.insert(target.students.end(), newStudents.begin(), newStudents.end());
             target.records.insert(target.records.end(), newRecords.begin(), newRecords.end());
-            if (!ValidateWorkbookInput(next)) return;
-            PushUndo();
-            Document().sheets = std::move(next);
-            MarkDirty();
+            if (!CommitWorkbookInput(std::move(next))) return;
             RefreshList();
         }
     }
@@ -171,10 +162,7 @@ void AddStudentToRoster(){
         if (!CanAppendStudents(1)) return;
         auto next = Document().sheets;
         next[Document().activeSheet].students.push_back(name);
-        if (!ValidateWorkbookInput(next)) return;
-        PushUndo();
-        Document().sheets = std::move(next);
-        MarkDirty();
+        if (!CommitWorkbookInput(std::move(next))) return;
         ShowMessage(Tr(L"Student added.", L"\u5b66\u751f\u5df2\u6dfb\u52a0\u3002"));
     }
 }
@@ -223,10 +211,7 @@ void CreateRecordsFromRoster(){
         auto next = Document().sheets;
         auto& records = next[Document().activeSheet].records;
         records.insert(records.end(), additions.begin(), additions.end());
-        if (!ValidateWorkbookInput(next)) return;
-        PushUndo();
-        Document().sheets = std::move(next);
-        MarkDirty();
+        if (!CommitWorkbookInput(std::move(next))) return;
         RefreshList();
     }
     std::wstringstream ss;
@@ -252,10 +237,7 @@ void EditCourseDetails(){
     target.teacher = teacher;
     target.location = location;
     target.notes = notes;
-    if (!ValidateWorkbookInput(next)) return;
-    PushUndo();
-    Document().sheets = std::move(next);
-    MarkDirty();
+    if (!CommitWorkbookInput(std::move(next))) return;
 }
 
 } // namespace attendance

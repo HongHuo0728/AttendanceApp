@@ -174,7 +174,7 @@ int ChooseItem(const std::wstring &title,
   if (!hwnd)
     return -1;
   EnableWindow(Ui().hwnd, FALSE);
-  ApplyGlassTitleBar(hwnd);
+  ApplyWindowAppearance(hwnd);
   ApplyThemedControls(hwnd);
   CenterOwnedWindow(hwnd, Ui().hwnd);
   ShowWindow(hwnd, SW_SHOW);

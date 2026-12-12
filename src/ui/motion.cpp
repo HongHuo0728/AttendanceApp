@@ -3,6 +3,7 @@
 #include "core/constants.h"
 #include "settings/state.h"
 #include "ui/common.h"
+#include "ui/gdi.h"
 #include "ui/redraw.h"
 #include "ui/state.h"
 
@@ -33,18 +34,17 @@ void ClipPaperWindow(HWND window, double progress, bool upward) {
   if ((UINT_PTR)GetPropW(window, L"Attendance.PaperClip") == signature &&
       (UINT_PTR)GetPropW(window, L"Attendance.PaperSize") == dimensions)
     return;
-  SetPropW(window, L"Attendance.PaperClip", (HANDLE)signature);
-  SetPropW(window, L"Attendance.PaperSize", (HANDLE)dimensions);
-  HRGN shape =
-      CreateRoundRectRgn(0, 0, width + 1, height + 1, Visual::PopupRadius * 2,
-                         Visual::PopupRadius * 2);
-  HRGN visible = CreateRectRgnIndirect(&clip);
-  if (shape && visible)
-    CombineRgn(shape, shape, visible, RGN_AND);
-  if (visible)
-    DeleteObject(visible);
-  if (shape && !SetWindowRgn(window, shape, FALSE))
-    DeleteObject(shape);
+  OwnedGdi<HRGN> shape(CreateRoundRectRgn(0, 0, width + 1, height + 1,
+                                          Visual::PopupRadius * 2,
+                                          Visual::PopupRadius * 2));
+  OwnedGdi<HRGN> visible(CreateRectRgnIndirect(&clip));
+  if (shape && visible &&
+      CombineRgn(shape.get(), shape.get(), visible.get(), RGN_AND) != ERROR &&
+      SetWindowRgn(window, shape.get(), FALSE)) {
+    shape.release(); // USER owns the region on success only.
+    SetPropW(window, L"Attendance.PaperClip", (HANDLE)signature);
+    SetPropW(window, L"Attendance.PaperSize", (HANDLE)dimensions);
+  }
 }
 void PaintSurface(HDC dc, RECT rect, COLORREF fill, int radius) {
   HGDIOBJ pen = SelectObject(dc, GetStockObject(DC_PEN));
@@ -69,37 +69,62 @@ void PaintRoundedControl(HDC dc, RECT rect, COLORREF fill, COLORREF border,
   int width = rect.right - rect.left, height = rect.bottom - rect.top;
   if (width <= 0 || height <= 0)
     return;
-  // Only the shape is supersampled. Native text remains at the display's
-  // resolution.
-  HDC smooth = CreateCompatibleDC(dc);
-  HBITMAP bitmap =
-      smooth ? CreateCompatibleBitmap(dc, width * 2, height * 2) : nullptr;
-  if (smooth && bitmap) {
-    HGDIOBJ oldBitmap = SelectObject(smooth, bitmap);
+  struct Tile {
+    int w{}, h{}, r{};
+    COLORREF fill{}, border{}, bg{};
+    PaintBuffer image;
+  };
+  static thread_local Tile tiles[12];
+  static thread_local unsigned cursor = 0;
+  static thread_local PaintBuffer scratch;
+  const auto pixels = (long long)width * height;
+  auto copy = [&](HDC src) {
+    return src &&
+           BitBlt(dc, rect.left, rect.top, width, height, src, 0, 0, SRCCOPY);
+  };
+  for (auto &tile : tiles)
+    if (tile.w == width && tile.h == height && tile.r == radius &&
+        tile.fill == fill && tile.border == border &&
+        tile.bg == Ui().COLOR_BG && copy(tile.image.get(dc, width, height)))
+      return;
+
+  HDC smooth =
+      pixels <= 262144 ? scratch.get(dc, 2 * width, 2 * height, true) : nullptr;
+  OwnedGdi<HPEN> outline(smooth ? CreatePen(PS_SOLID, 2, border) : nullptr);
+  if (smooth && outline && Ui().bgBrush) {
     RECT area{0, 0, width * 2, height * 2};
-    FillRect(smooth, &area, Ui().bgBrush);
-    HGDIOBJ oldBrush = SelectObject(smooth, GetStockObject(DC_BRUSH));
-    HPEN outline = CreatePen(PS_SOLID, 2, border);
-    HGDIOBJ oldPen = SelectObject(smooth, outline);
+    Selection brush(smooth, GetStockObject(DC_BRUSH)),
+        pen(smooth, outline.get());
     SetDCBrushColor(smooth, fill);
-    RoundRect(smooth, 1, 1, width * 2 - 1, height * 2 - 1, radius * 4,
-              radius * 4);
-    int saved = SaveDC(dc);
-    SetStretchBltMode(dc, HALFTONE);
-    SetBrushOrgEx(dc, 0, 0, nullptr);
-    StretchBlt(dc, rect.left, rect.top, width, height, smooth, 0, 0, width * 2,
-               height * 2, SRCCOPY);
-    RestoreDC(dc, saved);
-    SelectObject(smooth, oldPen);
-    SelectObject(smooth, oldBrush);
-    SelectObject(smooth, oldBitmap);
-    DeleteObject(outline);
-    DeleteObject(bitmap);
-    DeleteDC(smooth);
-    return;
+    if (brush && pen && FillRect(smooth, &area, Ui().bgBrush) &&
+        RoundRect(smooth, 1, 1, width * 2 - 1, height * 2 - 1, radius * 4,
+                  radius * 4)) {
+      auto &tile = tiles[cursor++ % 12];
+      tile.w = 0;
+      HDC out = pixels <= 65536 ? tile.image.get(dc, width, height) : nullptr;
+      HDC dest = out ? out : dc;
+      int saved = SaveDC(dest);
+      if (saved) {
+        SetStretchBltMode(dest, HALFTONE);
+        SetBrushOrgEx(dest, 0, 0, nullptr);
+        BOOL ok =
+            StretchBlt(dest, out ? 0 : rect.left, out ? 0 : rect.top, width,
+                       height, smooth, 0, 0, width * 2, height * 2, SRCCOPY);
+        RestoreDC(dest, saved);
+        if (ok && !out)
+          return;
+        if (ok && copy(out)) {
+          tile.w = width;
+          tile.h = height;
+          tile.r = radius;
+          tile.fill = fill;
+          tile.border = border;
+          tile.bg = Ui().COLOR_BG;
+          return;
+        }
+      }
+    }
   }
-  if (smooth)
-    DeleteDC(smooth);
   HGDIOBJ oldPen = SelectObject(dc, GetStockObject(DC_PEN)),
           oldBrush = SelectObject(dc, GetStockObject(DC_BRUSH));
   SetDCPenColor(dc, border);
@@ -110,7 +135,8 @@ void PaintRoundedControl(HDC dc, RECT rect, COLORREF fill, COLORREF border,
   SelectObject(dc, oldPen);
 }
 int MeasuredTextHeight(HWND control) {
-  HDC dc = GetDC(control);
+  WindowDC context(control);
+  HDC dc = context.get();
   if (!dc)
     return 24;
   HFONT font = (HFONT)SendMessageW(control, WM_GETFONT, 0, 0);
@@ -119,11 +145,11 @@ int MeasuredTextHeight(HWND control) {
   GetTextMetricsW(dc, &metrics);
   if (old)
     SelectObject(dc, old);
-  ReleaseDC(control, dc);
   return std::max(18, (int)(metrics.tmHeight + metrics.tmExternalLeading));
 }
 int MeasuredTextWidth(HWND control) {
-  HDC dc = GetDC(control);
+  WindowDC context(control);
+  HDC dc = context.get();
   if (!dc)
     return 160;
   HFONT font = (HFONT)SendMessageW(control, WM_GETFONT, 0, 0);
@@ -133,11 +159,11 @@ int MeasuredTextWidth(HWND control) {
   GetTextExtentPoint32W(dc, text.c_str(), (int)text.size(), &size);
   if (old)
     SelectObject(dc, old);
-  ReleaseDC(control, dc);
   return size.cx;
 }
 int WrappedTextHeight(HWND control, int width) {
-  HDC dc = GetDC(control);
+  WindowDC context(control);
+  HDC dc = context.get();
   if (!dc)
     return 24;
   HGDIOBJ old =
@@ -147,7 +173,6 @@ int WrappedTextHeight(HWND control, int width) {
   DrawTextW(dc, text.c_str(), -1, &rect,
             DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
   SelectObject(dc, old);
-  ReleaseDC(control, dc);
   return std::max(18, (int)rect.bottom);
 }
 SIZE BoundedWindowSize(HWND owner, int clientWidth, int clientHeight,

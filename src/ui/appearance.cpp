@@ -122,22 +122,8 @@ void ApplyVisualSettings(bool preserveThemeTransition) {
             0);
   }
   ApplyMainLanguage();
-  if (!preserveThemeTransition && Ui().list) {
-    ApplyDarkMode(Ui().hwnd);
-  }
   if (!preserveThemeTransition) {
-    BOOL dark = IsRenderedPaletteDark() ? TRUE : FALSE;
-    if (Ui().hwnd)
-      DwmSetWindowAttribute(Ui().hwnd, 20, &dark, sizeof(dark));
-    if (Ui().settingsWindow)
-      DwmSetWindowAttribute(Ui().settingsWindow, 20, &dark, sizeof(dark));
-    if (Ui().chartWindow)
-      DwmSetWindowAttribute(Ui().chartWindow, 20, &dark, sizeof(dark));
-    ApplyGlassTitleBar(Ui().hwnd);
-    ApplyGlassTitleBar(Ui().settingsWindow);
-    ApplyGlassTitleBar(Ui().chartWindow);
-    ApplyGlassTitleBar(Ui().quickRollCallWindow);
-    ApplyThemedControls(Ui().hwnd);
+    ApplyDarkMode(Ui().hwnd);
     ApplyThemedControls(Ui().settingsWindow);
     ApplyThemedControls(Ui().chartWindow);
     ApplyThemedControls(Ui().quickRollCallWindow);

@@ -1,6 +1,7 @@
 #pragma once
 #include "core/types.h"
 namespace attendance {
+WorkbookValidationIssue CommitWorkbook(std::vector<AttendanceSheet> next,int active=-1);
 enum class NoteMode { Preserve, Replace, Append };
 bool CourseNameAvailable(const std::wstring& name, int except = -1);
 std::vector<int> CurrentScopeRows();

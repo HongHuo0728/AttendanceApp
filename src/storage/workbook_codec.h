@@ -4,6 +4,11 @@
 
 namespace attendance {
 
+struct RecordChange { size_t row; AttendanceRecord value; };
+// Changes must be sorted, unique and in range. The caller retains the original
+// sheet until validation and the undo snapshot have both succeeded.
+WorkbookValidationIssue ValidateRecordChanges(const std::vector<AttendanceSheet>& sheets,
+    const AttendanceSheet* target,const std::vector<RecordChange>& changes);
 bool WorkbookFieldIsValid(const std::wstring& value, size_t maximumBytes);
 WorkbookValidationIssue ValidateWorkbookModel(const std::vector<AttendanceSheet>& sheets);
 std::string SerializeWorkbook();

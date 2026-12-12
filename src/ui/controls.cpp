@@ -1,3 +1,4 @@
+#include "animation/metrics.h"
 #include "ui/controls.h"
 #include "animation/particles.h"
 #include "animation/scheduler.h"
@@ -27,6 +28,7 @@ LRESULT CALLBACK InteractiveControlProc(HWND hwnd, UINT msg, WPARAM wParam,
 void EnableInteractiveAnimation(HWND hwnd);
 
 bool DispatchImeInput(const MSG& message) {
+  ObserveMessage(message);
   if (message.message < WM_KEYFIRST || message.message > WM_KEYLAST ||
       !GetPropW(message.hwnd, L"Attendance.ImeComposing")) return false;
   TranslateMessage(&message);
@@ -135,6 +137,7 @@ void EnableMouseWheelForward(HWND hwnd) {
 }
 
 void RedrawAnimatedControl(HWND hwnd) {
+  if(!IsWindowVisible(hwnd) || IsIconic(GetAncestor(hwnd,GA_ROOT))) return;
   wchar_t className[32]{};
   GetClassNameW(hwnd, className, 32);
   if (lstrcmpiW(className, L"Edit") == 0) {
@@ -190,20 +193,24 @@ LRESULT CALLBACK InteractiveControlProc(HWND hwnd, UINT msg, WPARAM wParam,
       return SendMessageW(Ui().hwnd, msg, wParam, lParam);
     break;
   case WM_NCDESTROY:
+    RemovePropW(hwnd, L"Attendance.Tracking");
     RemoveWindowSubclass(hwnd, InteractiveControlProc, 7);
     RemoveAnimationState(hwnd);
     Animations().buttonEffects.erase(hwnd);
     return DefSubclassProc(hwnd, msg, wParam, lParam);
   case WM_MOUSEMOVE: {
+    if (GetPropW(hwnd, L"Attendance.Tracking"))
+      return DefSubclassProc(hwnd, msg, wParam, lParam);
     TRACKMOUSEEVENT track{};
     track.cbSize = sizeof(track);
     track.dwFlags = TME_LEAVE;
     track.hwndTrack = hwnd;
-    TrackMouseEvent(&track);
+    if (TrackMouseEvent(&track)) SetPropW(hwnd, L"Attendance.Tracking", (HANDLE)1);
     StartAnimation(hwnd, AnimChannel::Hover, 1.0, 140);
     return DefSubclassProc(hwnd, msg, wParam, lParam);
   }
   case WM_MOUSELEAVE:
+    RemovePropW(hwnd, L"Attendance.Tracking");
     StartAnimation(hwnd, AnimChannel::Hover, GetFocus() == hwnd ? 1.0 : 0.0,
                    180);
     return DefSubclassProc(hwnd, msg, wParam, lParam);
@@ -224,7 +231,7 @@ LRESULT CALLBACK InteractiveControlProc(HWND hwnd, UINT msg, WPARAM wParam,
     StartAnimation(hwnd, AnimChannel::Hover, 1.0, 150);
     return DefSubclassProc(hwnd, msg, wParam, lParam);
   case WM_KILLFOCUS:
-    StartAnimation(hwnd, AnimChannel::Hover, 0.0, 180);
+    StartAnimation(hwnd, AnimChannel::Hover, GetPropW(hwnd,L"Attendance.Tracking") ? 1.0 : 0.0, 180);
     return DefSubclassProc(hwnd, msg, wParam, lParam);
   case WM_NCPAINT: {
     LRESULT result = DefSubclassProc(hwnd, msg, wParam, lParam);
